@@ -458,11 +458,28 @@ async fn version_failures_are_credential_free_codes() {
 }
 
 #[tokio::test]
-async fn the_server_features_say_whether_smart_search_and_ocr_are_switched_on() {
+async fn the_user_config_says_whether_smart_search_and_ocr_are_switched_on() {
     for (body, smart_search, ocr) in [
-        (r#"{"smartSearch":true,"ocr":true,"map":true}"#, true, true),
-        (r#"{"smartSearch":true,"ocr":false}"#, true, false),
-        (r#"{"smartSearch":false,"ocr":true}"#, false, true),
+        (
+            r#"{"machineLearning":{"enabled":true,"clip":{"enabled":true},"ocr":{"enabled":true}}}"#,
+            true,
+            true,
+        ),
+        (
+            r#"{"machineLearning":{"enabled":true,"clip":{"enabled":true},"ocr":{"enabled":false}}}"#,
+            true,
+            false,
+        ),
+        (
+            r#"{"machineLearning":{"enabled":true,"clip":{"enabled":false},"ocr":{"enabled":true}}}"#,
+            false,
+            true,
+        ),
+        (
+            r#"{"machineLearning":{"enabled":false,"clip":{"enabled":true},"ocr":{"enabled":true}}}"#,
+            false,
+            false,
+        ),
     ] {
         let (url, request) = serve_once("200 OK", body).await;
         let features = test_client(url, "test-key")
@@ -471,9 +488,37 @@ async fn the_server_features_say_whether_smart_search_and_ocr_are_switched_on() 
             .unwrap();
         let request = request.await.unwrap();
 
-        assert!(request.starts_with("GET /api/server/features HTTP/1.1"));
+        assert!(request.starts_with("GET /api/config HTTP/1.1"));
         assert!(request.contains("x-api-key: test-key"));
         assert_eq!(features, SearchFeatures { smart_search, ocr });
+    }
+}
+
+#[tokio::test]
+async fn falls_back_to_server_features_when_config_is_missing_or_forbidden() {
+    for fallback_status in ["403 Forbidden", "404 Not Found"] {
+        let (url, server) = serve_pages(vec![
+            (fallback_status, "{}"),
+            ("200 OK", r#"{"smartSearch":true,"ocr":false,"map":true}"#),
+        ])
+        .await;
+        let features = test_client(url, "test-key")
+            .get_search_features()
+            .await
+            .unwrap();
+        let requests = server.await.unwrap();
+
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].starts_with("GET /api/config HTTP/1.1"));
+        assert!(requests[1].starts_with("GET /api/server/features HTTP/1.1"));
+        assert!(requests[1].contains("x-api-key: test-key"));
+        assert_eq!(
+            features,
+            SearchFeatures {
+                smart_search: true,
+                ocr: false
+            }
+        );
     }
 }
 

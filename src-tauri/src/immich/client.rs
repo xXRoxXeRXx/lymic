@@ -255,7 +255,7 @@ struct CurrentUserResponse {
     #[serde(default)]
     id: String,
     #[serde(default)]
-    name: String,
+    name: Option<String>,
     #[serde(default)]
     email: String,
     #[serde(rename = "profileImagePath", default)]
@@ -457,11 +457,12 @@ impl ImmichClient {
             .json()
             .await
             .map_err(|_| "Invalid current-user response".to_string())?;
-        let display_name = if user.name.trim().is_empty() {
-            user.email.trim()
-        } else {
-            user.name.trim()
-        };
+        let display_name = user
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| user.email.trim());
         if display_name.is_empty() {
             return Err("Current user response did not include a name".to_string());
         }
@@ -617,12 +618,32 @@ impl ImmichClient {
         is_favorite: bool,
     ) -> Result<(), String> {
         Self::validate_path_segment(asset_id, "asset ID")?;
-        send_checked(
-            self.request(Method::PUT, &format!("assets/{asset_id}"))
-                .json(&json!({ "isFavorite": is_favorite })),
-            "Failed to update asset favorite",
-        )
-        .await?;
+        let path = format!("assets/{asset_id}");
+        let payload = json!({ "isFavorite": is_favorite });
+        let response = self
+            .request(Method::PATCH, &path)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|error| format!("Failed to update asset favorite: {error}"))?;
+        // Immich < v3.0 only accepted PUT on /api/assets/{id}; PATCH became the default in v4.
+        if matches!(
+            response.status(),
+            reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::METHOD_NOT_ALLOWED
+        ) {
+            send_checked(
+                self.request(Method::PUT, &path).json(&payload),
+                "Failed to update asset favorite",
+            )
+            .await?;
+            return Ok(());
+        }
+        if !response.status().is_success() {
+            return Err(format!(
+                "Failed to update asset favorite: {}",
+                super::response::response_status_error(response).await?
+            ));
+        }
         Ok(())
     }
 
@@ -1543,6 +1564,63 @@ mod tests {
         assert_eq!(info.id, "user-uuid-123");
         assert_eq!(info.display_name, "Meyer");
         assert!(info.has_profile_image);
+    }
+
+    #[tokio::test]
+    async fn current_user_info_accepts_null_name_and_profile_image_path() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = read_http_request(&mut stream).await;
+            let body = r#"{"id":"user-uuid-456","name":null,"email":"meyer@example.com","profileImagePath":null}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+        });
+        let client = ImmichClient {
+            client: Client::new(),
+            server_url: Url::parse(&format!("http://{address}/api/")).unwrap(),
+            api_key: "test-key".to_string(),
+        };
+        let info = client.current_user_info().await.unwrap();
+        assert_eq!(info.id, "user-uuid-456");
+        assert_eq!(info.display_name, "meyer@example.com");
+        assert!(!info.has_profile_image);
+    }
+
+    #[tokio::test]
+    async fn set_asset_favorite_uses_patch_and_falls_back_to_put_for_older_servers() {
+        let (url, server) =
+            crate::immich::test_support::serve_pages(vec![("200 OK", "{}")]).await;
+        crate::immich::test_support::test_client(url, "test-key")
+            .set_asset_favorite("asset-1", true)
+            .await
+            .unwrap();
+        let requests = server.await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].starts_with("PATCH /api/assets/asset-1 HTTP/1.1"));
+        assert!(requests[0].ends_with(r#"{"isFavorite":true}"#));
+
+        for fallback_status in ["404 Not Found", "405 Method Not Allowed"] {
+            let (url, server) = crate::immich::test_support::serve_pages(vec![
+                (fallback_status, "{}"),
+                ("200 OK", "{}"),
+            ])
+            .await;
+            crate::immich::test_support::test_client(url, "test-key")
+                .set_asset_favorite("asset-1", false)
+                .await
+                .unwrap();
+            let requests = server.await.unwrap();
+            assert_eq!(requests.len(), 2);
+            assert!(requests[0].starts_with("PATCH /api/assets/asset-1 HTTP/1.1"));
+            assert!(requests[1].starts_with("PUT /api/assets/asset-1 HTTP/1.1"));
+            assert!(requests[1].ends_with(r#"{"isFavorite":false}"#));
+        }
     }
 
     #[tokio::test]

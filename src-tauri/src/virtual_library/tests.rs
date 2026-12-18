@@ -199,24 +199,41 @@ async fn fake_immich_shared(
             _ => return ("404 Not Found".into(), "{}".into()),
         }
         let body: Value = serde_json::from_str(&request.body).unwrap();
-        let visibility = body["visibility"].as_str();
-        let with_deleted = body["withDeleted"] == json!(true);
+        let filter = body.get("filter").filter(|value| value.is_object());
+        let visibility = filter
+            .and_then(|f| f["visibility"]["eq"].as_str())
+            .or_else(|| body["visibility"].as_str());
+        let with_deleted = filter
+            .map(|f| f.get("trashedAt").is_none())
+            .unwrap_or_else(|| body["withDeleted"] == json!(true));
+        let album_ids = filter
+            .and_then(|f| f["albumIds"]["any"].as_array())
+            .or_else(|| body["albumIds"].as_array());
         let in_albums = |asset: &FakeAsset| {
-            body["albumIds"].as_array().is_none_or(|ids| {
+            album_ids.is_none_or(|ids| {
                 albums.iter().any(|album| {
                     ids.iter().any(|id| id == album.id) && album.assets.contains(&asset.id)
                 })
             })
         };
-        // Immich's `takenAfter` and `takenBefore` bound `fileCreatedAt`, which is UTC.
-        let bound = |key: &str| {
-            body[key].as_str().map(|text| {
+        // Immich's `takenAt` / `takenAfter` / `takenBefore` bound `fileCreatedAt`, which is UTC.
+        let parse_utc = |value: Option<&str>| {
+            value.map(|text| {
                 DateTime::parse_from_rfc3339(text)
                     .unwrap()
                     .with_timezone(&Utc)
             })
         };
-        let (after, before) = (bound("takenAfter"), bound("takenBefore"));
+        let after = parse_utc(
+            filter
+                .and_then(|f| f["takenAt"]["gte"].as_str())
+                .or_else(|| body["takenAfter"].as_str()),
+        );
+        let before = parse_utc(
+            filter
+                .and_then(|f| f["takenAt"]["lte"].as_str())
+                .or_else(|| body["takenBefore"].as_str()),
+        );
         let in_window = |asset: &FakeAsset| {
             (after.is_none() && before.is_none())
                 || DateTime::parse_from_rfc3339(asset.file_created_at).is_ok_and(|time| {
@@ -1543,10 +1560,17 @@ mod lazy_listing {
     }
 
     fn window_of(search: &Value) -> chrono::Duration {
-        let bound = |key: &str| {
-            DateTime::parse_from_rfc3339(search[key].as_str().expect(key)).expect("an instant")
-        };
-        bound("takenBefore") - bound("takenAfter")
+        let taken_at = &search["filter"]["takenAt"];
+        let after = taken_at["gte"]
+            .as_str()
+            .or_else(|| search["takenAfter"].as_str())
+            .expect("takenAt.gte or takenAfter");
+        let before = taken_at["lte"]
+            .as_str()
+            .or_else(|| search["takenBefore"].as_str())
+            .expect("takenAt.lte or takenBefore");
+        DateTime::parse_from_rfc3339(before).expect("an instant")
+            - DateTime::parse_from_rfc3339(after).expect("an instant")
     }
 
     #[tokio::test]
@@ -1601,11 +1625,11 @@ mod lazy_listing {
         assert_eq!(june.len(), 2_300);
         assert_eq!(fixture.served(), 2_300);
         let searches = fixture.searches();
-        let pages: Vec<u64> = searches
+        let pages: Vec<Option<u64>> = searches
             .iter()
-            .map(|search| search["page"].as_u64().unwrap())
+            .map(|search| search["page"].as_u64())
             .collect();
-        assert_eq!(pages, [1, 2, 3]);
+        assert_eq!(pages, [None, Some(2), Some(3)]);
         assert!(searches
             .iter()
             .all(|search| search["size"].as_u64().unwrap() <= 1_000));
@@ -1671,7 +1695,7 @@ mod lazy_listing {
         assert_eq!(fixture.served(), 2);
         let searches = fixture.searches();
         assert_eq!(searches.len(), 1);
-        assert_eq!(searches[0]["albumIds"], json!(["al1"]));
+        assert_eq!(searches[0]["filter"]["albumIds"]["any"], json!(["al1"]));
         // No timeline bucket, and no look-up of another Album.
         assert!(fixture
             .other_requests()
@@ -1690,12 +1714,12 @@ mod lazy_listing {
         let big = library.list("Albums/Big").await.unwrap();
 
         assert_eq!(big.len(), 2_100);
-        let pages: Vec<u64> = fixture
+        let pages: Vec<Option<u64>> = fixture
             .searches()
             .iter()
-            .map(|search| search["page"].as_u64().unwrap())
+            .map(|search| search["page"].as_u64())
             .collect();
-        assert_eq!(pages, [1, 2, 3]);
+        assert_eq!(pages, [None, Some(2), Some(3)]);
     }
 
     #[tokio::test]

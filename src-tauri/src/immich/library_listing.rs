@@ -6,12 +6,12 @@
 
 use super::client::ImmichClient;
 use super::ids::{AlbumId, RemoteAssetId};
-use super::remote_failure::{send_bounded, RemoteFailure};
+use super::remote_failure::{send_bounded, send_bounded_allowing, RemoteFailure};
 use super::response::{non_empty, read_response_body_limited, MAX_SUCCESS_RESPONSE_BYTES};
 use super::timeline::TimelineBucket;
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures::{stream, StreamExt, TryStreamExt};
-use reqwest::Method;
+use reqwest::{Method, StatusCode};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{BTreeSet, HashMap};
@@ -87,6 +87,8 @@ struct SearchPage {
 #[serde(rename_all = "camelCase")]
 struct SearchPageAssets {
     items: Vec<SearchItem>,
+    #[serde(default)]
+    next_cursor: Option<String>,
     #[serde(default, deserialize_with = "super::timeline::deserialize_next_page")]
     next_page: Option<u64>,
 }
@@ -128,12 +130,20 @@ impl ImmichClient {
         after: DateTime<Utc>,
         before: DateTime<Utc>,
     ) -> Result<Vec<LibraryAsset>, RemoteFailure> {
-        let filter = json!({
-            "visibility": "timeline",
-            "takenAfter": after.to_rfc3339_opts(SecondsFormat::Millis, true),
-            "takenBefore": before.to_rfc3339_opts(SecondsFormat::Millis, true),
+        let after_iso = after.to_rfc3339_opts(SecondsFormat::Millis, true);
+        let before_iso = before.to_rfc3339_opts(SecondsFormat::Millis, true);
+        let structured_filter = json!({
+            "visibility": { "eq": "timeline" },
+            "takenAt": { "gte": after_iso, "lte": before_iso },
+            "trashedAt": { "eq": null },
         });
-        self.search_library_assets(filter, true, &|_| true).await
+        let legacy_filter = json!({
+            "visibility": "timeline",
+            "takenAfter": after_iso,
+            "takenBefore": before_iso,
+        });
+        self.search_library_assets(structured_filter, legacy_filter, true, &|_| true)
+            .await
     }
 
     /// The Photo Timeline assets `keep` accepts, found by paging through the whole timeline and
@@ -143,8 +153,13 @@ impl ImmichClient {
         &self,
         keep: &(dyn Fn(&LibraryAsset) -> bool + Sync),
     ) -> Result<Vec<LibraryAsset>, RemoteFailure> {
-        self.search_library_assets(json!({ "visibility": "timeline" }), true, keep)
-            .await
+        self.search_library_assets(
+            json!({ "visibility": { "eq": "timeline" }, "trashedAt": { "eq": null } }),
+            json!({ "visibility": "timeline" }),
+            true,
+            keep,
+        )
+        .await
     }
 
     /// Every Remote Asset Immich returns for the Album: Archived Assets included, Trashed ones
@@ -153,8 +168,13 @@ impl ImmichClient {
         &self,
         album_id: &AlbumId,
     ) -> Result<Vec<LibraryAsset>, RemoteFailure> {
-        self.search_library_assets(json!({ "albumIds": [album_id] }), false, &|_| true)
-            .await
+        self.search_library_assets(
+            json!({ "albumIds": { "any": [album_id] }, "trashedAt": { "eq": null } }),
+            json!({ "albumIds": [album_id] }),
+            false,
+            &|_| true,
+        )
+        .await
     }
 
     /// The Albums the user owns plus the Albums shared with the user, each once, in Immich's
@@ -225,36 +245,66 @@ impl ImmichClient {
             .await
     }
 
-    /// Pages through the flat metadata search with `filter` until the result is complete, one
-    /// page of at most `PAGE_SIZE` assets at a time. `timeline_only` drops what is not in the
+    /// Pages through the metadata search until the result is complete, one page of at most
+    /// `PAGE_SIZE` assets at a time. Prefers Immich 3.2+'s structured `filter` + `orderBy` +
+    /// `cursor` and falls back to the deprecated flat filter + `order` + `page` when an older
+    /// server rejects the structured query with 400. `timeline_only` drops what is not in the
     /// Photo Timeline (Archived, hidden); Trashed Assets are always dropped; `keep` drops the
     /// rest of each page before the next one is requested.
     async fn search_library_assets(
         &self,
-        filter: serde_json::Value,
+        structured_filter: serde_json::Value,
+        legacy_filter: serde_json::Value,
         timeline_only: bool,
         keep: &(dyn Fn(&LibraryAsset) -> bool + Sync),
     ) -> Result<Vec<LibraryAsset>, RemoteFailure> {
-        let mut page = 1_u64;
+        let mut pager = super::timeline::MetadataSearchPager::new();
+        let mut use_structured = true;
         let mut assets = Vec::new();
         loop {
-            let mut body = filter.clone();
-            body["order"] = "desc".into();
-            body["withExif"] = true.into();
-            body["page"] = page.into();
-            body["size"] = PAGE_SIZE.into();
-            let response = send_bounded(
-                self.request(Method::POST, "search/metadata").json(&body),
-                "Failed to list library assets",
-                LISTING_TIMEOUT,
-            )
-            .await?;
+            let mut body = if use_structured {
+                json!({
+                    "filter": structured_filter,
+                    "orderBy": { "field": "fileCreatedAt", "direction": "desc" },
+                    "withExif": true,
+                    "size": PAGE_SIZE,
+                })
+            } else {
+                let mut legacy = legacy_filter.clone();
+                legacy["order"] = "desc".into();
+                legacy["withExif"] = true.into();
+                legacy["size"] = PAGE_SIZE.into();
+                legacy
+            };
+            pager.apply_to_body(&mut body);
+            let response = if use_structured && pager.is_first() {
+                let response = send_bounded_allowing(
+                    self.request(Method::POST, "search/metadata").json(&body),
+                    "Failed to list library assets",
+                    LISTING_TIMEOUT,
+                    &[StatusCode::BAD_REQUEST],
+                )
+                .await?;
+                if response.status() == StatusCode::BAD_REQUEST {
+                    use_structured = false;
+                    continue;
+                }
+                response
+            } else {
+                send_bounded(
+                    self.request(Method::POST, "search/metadata").json(&body),
+                    "Failed to list library assets",
+                    LISTING_TIMEOUT,
+                )
+                .await?
+            };
             let body = read_response_body_limited(response, MAX_PAGE_BYTES)
                 .await
                 .map_err(RemoteFailure::unavailable)?;
             let payload: SearchPage = serde_json::from_slice(&body).map_err(|error| {
                 RemoteFailure::rejected(format!("Invalid library listing response: {error}"))
             })?;
+            let page_is_empty = payload.assets.items.is_empty();
             assets.extend(
                 payload
                     .assets
@@ -263,14 +313,18 @@ impl ImmichClient {
                     .filter_map(|item| library_asset(item, timeline_only))
                     .filter(|asset| keep(asset)),
             );
-            match payload.assets.next_page {
-                Some(next_page) if next_page > page => page = next_page,
-                Some(_) => {
+            match pager.advance(
+                payload.assets.next_cursor,
+                payload.assets.next_page,
+                page_is_empty,
+            ) {
+                Ok(true) => {}
+                Ok(false) => return Ok(assets),
+                Err(()) => {
                     return Err(RemoteFailure::rejected(
                         "Invalid library listing pagination response",
                     ))
                 }
-                None => return Ok(assets),
             }
         }
     }
@@ -292,4 +346,82 @@ fn library_asset(item: SearchItem, timeline_only: bool) -> Option<LibraryAsset> 
         file_size: item.exif_info.and_then(|exif| exif.file_size_in_byte),
         live_photo_video_id: non_empty(item.live_photo_video_id).map(RemoteAssetId::new),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::immich::ids::AlbumId;
+    use crate::immich::test_support::{serve_pages, test_client};
+
+    #[tokio::test]
+    async fn list_album_assets_prefers_cursor_pagination_and_falls_back_to_page() {
+        let (url, server) = serve_pages(vec![
+            (
+                "200 OK",
+                r#"{"assets":{"items":[{"id":"a1","originalFileName":"a.jpg"}],"nextCursor":"c2","nextPage":"2"}}"#,
+            ),
+            (
+                "200 OK",
+                r#"{"assets":{"items":[{"id":"a2","originalFileName":"b.jpg"}],"nextCursor":null}}"#,
+            ),
+        ])
+        .await;
+        let assets = test_client(url, "test-key")
+            .list_album_assets(&AlbumId::new("album-1"))
+            .await
+            .unwrap();
+        let requests = server.await.unwrap();
+        assert_eq!(assets.len(), 2);
+        assert!(!requests[0].contains(r#""cursor""#));
+        assert!(!requests[0].contains(r#""page""#));
+        assert!(requests[1].contains(r#""cursor":"c2""#));
+        assert!(!requests[1].contains(r#""page""#));
+
+        let (url, server) = serve_pages(vec![
+            (
+                "200 OK",
+                r#"{"assets":{"items":[{"id":"a1","originalFileName":"a.jpg"}],"nextPage":"2"}}"#,
+            ),
+            (
+                "200 OK",
+                r#"{"assets":{"items":[{"id":"a2","originalFileName":"b.jpg"}],"nextPage":null}}"#,
+            ),
+        ])
+        .await;
+        let assets = test_client(url, "test-key")
+            .list_album_assets(&AlbumId::new("album-1"))
+            .await
+            .unwrap();
+        let requests = server.await.unwrap();
+        assert_eq!(assets.len(), 2);
+        assert!(!requests[0].contains(r#""page""#));
+        assert!(requests[1].contains(r#""page":2"#));
+
+        let (url, server) = serve_pages(vec![
+            (
+                "400 Bad Request",
+                r#"{"message":"property filter should not exist"}"#,
+            ),
+            (
+                "200 OK",
+                r#"{"assets":{"items":[{"id":"a1","originalFileName":"a.jpg"}],"nextPage":"2"}}"#,
+            ),
+            (
+                "200 OK",
+                r#"{"assets":{"items":[{"id":"a2","originalFileName":"b.jpg"}],"nextPage":null}}"#,
+            ),
+        ])
+        .await;
+        let assets = test_client(url, "test-key")
+            .list_album_assets(&AlbumId::new("album-1"))
+            .await
+            .unwrap();
+        let requests = server.await.unwrap();
+        assert_eq!(assets.len(), 2);
+        assert_eq!(requests.len(), 3);
+        assert!(requests[0].contains(r#""filter""#));
+        assert!(requests[1].contains(r#""albumIds":["album-1"]"#));
+        assert!(!requests[1].contains(r#""filter""#));
+        assert!(requests[2].contains(r#""page":2"#));
+    }
 }

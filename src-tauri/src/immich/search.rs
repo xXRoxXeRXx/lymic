@@ -52,6 +52,28 @@ struct ServerFeaturesResponse {
     ocr: bool,
 }
 
+#[derive(Deserialize)]
+struct UserConfigResponse {
+    #[serde(rename = "machineLearning", default)]
+    machine_learning: Option<UserConfigMachineLearning>,
+}
+
+#[derive(Deserialize)]
+struct UserConfigMachineLearning {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    clip: Option<EnabledFlag>,
+    #[serde(default)]
+    ocr: Option<EnabledFlag>,
+}
+
+#[derive(Deserialize)]
+struct EnabledFlag {
+    #[serde(default)]
+    enabled: bool,
+}
+
 /// Suggestion lists are short strings, well within this limit.
 pub(super) const SUGGESTIONS_MAX_BYTES: usize = 4 * 1024 * 1024;
 /// What the frontend shows as the required version.
@@ -316,14 +338,48 @@ impl ImmichClient {
         })
     }
 
-    /// Reads which optional Search Modes the server can serve. Errors carry a stable
-    /// `search_*` code and never the response body.
+    /// Reads which optional Search Modes the server can serve. Prefers `GET /api/config`
+    /// (Immich 3.2+) and falls back to the deprecated `GET /api/server/features` when the
+    /// endpoint is absent (404) or the API key lacks `userConfig.read` (403). Errors carry
+    /// a stable `search_*` code and never the response body.
     pub async fn get_search_features(&self) -> Result<SearchFeatures, String> {
-        let features: ServerFeaturesResponse =
-            send_json(self.request(Method::GET, "server/features"), 64 * 1024).await?;
+        let response = self
+            .request(Method::GET, "config")
+            .send()
+            .await
+            .map_err(|_| "search_unavailable".to_string())?;
+        if matches!(
+            response.status(),
+            StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+        ) {
+            let features: ServerFeaturesResponse =
+                send_json(self.request(Method::GET, "server/features"), 64 * 1024).await?;
+            return Ok(SearchFeatures {
+                smart_search: features.smart_search,
+                ocr: features.ocr,
+            });
+        }
+        if !response.status().is_success() {
+            return Err(request_failure_code(
+                "search",
+                response.status(),
+                SEARCH_PERMISSION,
+            ));
+        }
+        let body = read_response_body_limited(response, 64 * 1024)
+            .await
+            .map_err(|_| invalid_response())?;
+        let config: UserConfigResponse =
+            serde_json::from_slice(&body).map_err(|_| invalid_response())?;
+        let Some(ml) = config.machine_learning else {
+            return Ok(SearchFeatures {
+                smart_search: false,
+                ocr: false,
+            });
+        };
         Ok(SearchFeatures {
-            smart_search: features.smart_search,
-            ocr: features.ocr,
+            smart_search: ml.enabled && ml.clip.is_some_and(|clip| clip.enabled),
+            ocr: ml.enabled && ml.ocr.is_some_and(|ocr| ocr.enabled),
         })
     }
 

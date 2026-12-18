@@ -152,19 +152,37 @@ impl ImmichClient {
         })
     }
 
-    /// Finds the user's Remote Asset with this checksum. `withDeleted: true` makes Immich
-    /// include a Trashed Asset, which it otherwise omits (observed on v3.4.1).
+    /// Finds the user's Remote Asset with this checksum, including Trashed Assets (ADR-0010).
+    /// Prefers Immich 3.2+'s structured `filter` (which includes trashed assets when `trashedAt`
+    /// is omitted) and falls back to the deprecated flat `checksum` + `withDeleted: true` payload
+    /// when an older server rejects `filter` with 400.
     pub(crate) async fn search_asset_by_checksum(
         &self,
         checksum: &str,
     ) -> Result<Option<DuplicateRemoteAsset>, String> {
-        let response = send_checked_as(
-            self.request(Method::POST, "search/metadata")
-                .json(&json!({ "checksum": checksum, "withDeleted": true })),
-            "Checksum search request failed",
-            "Checksum search failed",
-        )
-        .await?;
+        let structured_body = json!({ "filter": { "checksum": { "eq": checksum } } });
+        let response = self
+            .request(Method::POST, "search/metadata")
+            .json(&structured_body)
+            .send()
+            .await
+            .map_err(|error| format!("Checksum search request failed: {error}"))?;
+        let response = if response.status() == reqwest::StatusCode::BAD_REQUEST {
+            send_checked_as(
+                self.request(Method::POST, "search/metadata")
+                    .json(&json!({ "checksum": checksum, "withDeleted": true })),
+                "Checksum search request failed",
+                "Checksum search failed",
+            )
+            .await?
+        } else if !response.status().is_success() {
+            return Err(format!(
+                "Checksum search failed: {}",
+                super::response::response_status_error(response).await?
+            ));
+        } else {
+            response
+        };
 
         let body = read_response_body_limited(response, MAX_SUCCESS_RESPONSE_BYTES).await?;
         let data: serde_json::Value = serde_json::from_slice(&body)
@@ -575,7 +593,7 @@ mod tests {
             let (mut stream, _) = listener.accept().await.unwrap();
             let req = read_http_request(&mut stream).await;
             assert!(req.starts_with("POST /api/search/metadata HTTP/1.1"));
-            assert!(req.contains(r#""checksum":"sha1-hash""#));
+            assert!(req.contains(r#""filter":{"checksum":{"eq":"sha1-hash"}}"#));
             let response = r#"{"assets":{"items":[{"id":"resolved-remote-id"}]}}"#;
             stream
                 .write_all(
@@ -655,8 +673,36 @@ mod tests {
 
         let request = request.await.unwrap();
         assert!(request.starts_with("POST /api/search/metadata HTTP/1.1"));
-        assert!(request.contains(r#""withDeleted":true"#));
-        assert!(request.contains(r#""checksum":"sha1-hash""#));
+        assert!(request.contains(r#""filter":{"checksum":{"eq":"sha1-hash"}}"#));
+        assert!(!request.contains("trashedAt"));
+        assert_eq!(
+            found,
+            Some(DuplicateRemoteAsset {
+                id: RemoteAssetId::new("trashed-id"),
+                is_trashed: true,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn checksum_search_falls_back_to_flat_query_with_deleted_on_older_servers() {
+        let (url, server) = crate::immich::test_support::serve_pages(vec![
+            ("400 Bad Request", r#"{"message":"property filter should not exist"}"#),
+            (
+                "200 OK",
+                r#"{"assets":{"items":[{"id":"trashed-id","isTrashed":true}]}}"#,
+            ),
+        ])
+        .await;
+        let client = crate::immich::test_support::test_client(url, "test-key");
+
+        let found = client.search_asset_by_checksum("sha1-hash").await.unwrap();
+
+        let requests = server.await.unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].contains(r#""filter":{"checksum":{"eq":"sha1-hash"}}"#));
+        assert!(requests[1].contains(r#""withDeleted":true"#));
+        assert!(requests[1].contains(r#""checksum":"sha1-hash""#));
         assert_eq!(
             found,
             Some(DuplicateRemoteAsset {

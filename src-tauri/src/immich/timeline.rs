@@ -6,7 +6,7 @@ use super::response::{
 use chrono::DateTime;
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -209,6 +209,8 @@ struct MetadataSearchResponse {
 struct MetadataSearchAssets {
     #[serde(default)]
     items: Vec<TimelineAssetResponse>,
+    #[serde(rename = "nextCursor", default)]
+    next_cursor: Option<String>,
     #[serde(
         rename = "nextPage",
         default,
@@ -316,6 +318,98 @@ where
     Ok(value.as_ref().and_then(parse_duration_value))
 }
 
+/// Tracks pagination across `POST /api/search/metadata` pages: prefers Immich v4's
+/// `cursor` / `nextCursor` and falls back to the deprecated `page` / `nextPage` when
+/// an older server does not return `nextCursor`.
+pub(super) struct MetadataSearchPager {
+    state: MetadataSearchPageState,
+}
+
+enum MetadataSearchPageState {
+    First,
+    Cursor { next: String, seen: HashSet<String> },
+    Page { current: u64 },
+}
+
+impl MetadataSearchPager {
+    pub(super) fn new() -> Self {
+        Self {
+            state: MetadataSearchPageState::First,
+        }
+    }
+
+    pub(super) fn is_first(&self) -> bool {
+        matches!(self.state, MetadataSearchPageState::First)
+    }
+
+    pub(super) fn apply_to_body(&self, body: &mut serde_json::Value) {
+        match &self.state {
+            MetadataSearchPageState::First => {}
+            MetadataSearchPageState::Cursor { next, .. } => {
+                body["cursor"] = next.clone().into();
+            }
+            MetadataSearchPageState::Page { current } => {
+                body["page"] = (*current).into();
+            }
+        }
+    }
+
+    /// Advances to the next page. Returns `Ok(true)` if another request should be sent,
+    /// `Ok(false)` when pagination is complete, or `Err(())` when the server returned a
+    /// non-advancing or looping pagination token.
+    pub(super) fn advance(
+        &mut self,
+        next_cursor: Option<String>,
+        next_page: Option<u64>,
+        page_is_empty: bool,
+    ) -> Result<bool, ()> {
+        let next_cursor = next_cursor.filter(|cursor| !cursor.is_empty());
+        match &mut self.state {
+            MetadataSearchPageState::First => {
+                if let Some(cursor) = next_cursor {
+                    if page_is_empty {
+                        return Err(());
+                    }
+                    let mut seen = HashSet::new();
+                    seen.insert(cursor.clone());
+                    self.state = MetadataSearchPageState::Cursor { next: cursor, seen };
+                    Ok(true)
+                } else if let Some(next_page) = next_page {
+                    if next_page <= 1 {
+                        return Err(());
+                    }
+                    self.state = MetadataSearchPageState::Page { current: next_page };
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
+            MetadataSearchPageState::Cursor { next, seen } => {
+                if let Some(cursor) = next_cursor {
+                    if page_is_empty || !seen.insert(cursor.clone()) {
+                        return Err(());
+                    }
+                    *next = cursor;
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
+            MetadataSearchPageState::Page { current } => {
+                if let Some(next_page) = next_page {
+                    if next_page <= *current {
+                        return Err(());
+                    }
+                    *current = next_page;
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn deserialize_next_page<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -350,45 +444,86 @@ fn dimensions_from_ratio(ratio: Option<f64>) -> (u32, u32) {
 
 impl ImmichClient {
     pub async fn get_album_timeline(&self, album_id: &str) -> Result<AlbumTimeline, String> {
-        self.search_complete_timeline(serde_json::json!({ "albumIds": [album_id] }), "album")
-            .await
+        self.search_complete_timeline(
+            serde_json::json!({
+                "albumIds": { "any": [album_id] },
+                "trashedAt": { "eq": null },
+            }),
+            serde_json::json!({ "albumIds": [album_id] }),
+            "album",
+        )
+        .await
     }
 
     /// Loads a Place Timeline: every Remote Asset Immich records in `city`. Immich's
     /// metadata search matches the city name only, so same-named cities in different
     /// countries share one Place (ADR-0007).
     pub async fn get_place_timeline(&self, city: &str) -> Result<PlaceTimeline, String> {
-        self.search_complete_timeline(serde_json::json!({ "city": city }), "place")
-            .await
+        self.search_complete_timeline(
+            serde_json::json!({
+                "city": { "eq": city },
+                "trashedAt": { "eq": null },
+            }),
+            serde_json::json!({ "city": city }),
+            "place",
+        )
+        .await
     }
 
-    /// Pages through Immich's metadata search with `filter` until the result is
-    /// complete, then groups it by local capture month (ADR-0006). `subject` only
-    /// names the timeline kind in error messages.
+    /// Pages through Immich's metadata search until the result is complete, then groups
+    /// it by local capture month (ADR-0006). Prefers Immich 3.2+'s structured `filter` +
+    /// `orderBy` + `cursor` and falls back to the deprecated flat filter + `order` + `page`
+    /// when an older server rejects the structured query with 400. `subject` only names
+    /// the timeline kind in error messages.
     async fn search_complete_timeline(
         &self,
-        filter: serde_json::Value,
+        structured_filter: serde_json::Value,
+        legacy_filter: serde_json::Value,
         subject: &str,
     ) -> Result<AlbumTimeline, String> {
         const PAGE_SIZE: u64 = 1_000;
-        let mut page = 1_u64;
+        let mut pager = MetadataSearchPager::new();
+        let mut use_structured = true;
         let mut assets = Vec::new();
+        let error_prefix = format!("Failed to fetch {subject} timeline");
 
         loop {
-            let mut body = filter.clone();
-            body["order"] = "desc".into();
-            body["withExif"] = true.into();
-            body["page"] = page.into();
-            body["size"] = PAGE_SIZE.into();
-            let response = send_checked(
-                self.request(Method::POST, "search/metadata").json(&body),
-                &format!("Failed to fetch {subject} timeline"),
-            )
-            .await?;
+            let mut body = if use_structured {
+                serde_json::json!({
+                    "filter": structured_filter,
+                    "orderBy": { "field": "fileCreatedAt", "direction": "desc" },
+                    "withExif": true,
+                    "size": PAGE_SIZE,
+                })
+            } else {
+                let mut legacy = legacy_filter.clone();
+                legacy["order"] = "desc".into();
+                legacy["withExif"] = true.into();
+                legacy["size"] = PAGE_SIZE.into();
+                legacy
+            };
+            pager.apply_to_body(&mut body);
+            let response = self
+                .request(Method::POST, "search/metadata")
+                .json(&body)
+                .send()
+                .await
+                .map_err(|error| format!("{error_prefix}: {error}"))?;
+            if use_structured && pager.is_first() && response.status() == StatusCode::BAD_REQUEST {
+                use_structured = false;
+                continue;
+            }
+            if !response.status().is_success() {
+                return Err(format!(
+                    "{error_prefix}: {}",
+                    response_status_error(response).await?
+                ));
+            }
 
             let body = read_response_body_limited(response, MAX_SUCCESS_RESPONSE_BYTES).await?;
             let payload: MetadataSearchResponse = serde_json::from_slice(&body)
                 .map_err(|error| format!("Invalid {subject} timeline response: {error}"))?;
+            let page_is_empty = payload.assets.items.is_empty();
             assets.extend(
                 payload
                     .assets
@@ -397,10 +532,14 @@ impl ImmichClient {
                     .map(|asset| timeline_asset_from_response(asset, false)),
             );
 
-            match payload.assets.next_page {
-                Some(next_page) if next_page > page => page = next_page,
-                Some(_) => return Err(format!("Invalid {subject} timeline pagination response")),
-                None => break,
+            match pager.advance(
+                payload.assets.next_cursor,
+                payload.assets.next_page,
+                page_is_empty,
+            ) {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(()) => return Err(format!("Invalid {subject} timeline pagination response")),
             }
         }
 
@@ -1073,7 +1212,7 @@ mod tests {
             let mut request = [0_u8; 2048];
             let read = stream.read(&mut request).await.unwrap();
             let request = String::from_utf8_lossy(&request[..read]);
-            assert!(request.starts_with("PUT /api/assets/asset-1 HTTP/1.1"));
+            assert!(request.starts_with("PATCH /api/assets/asset-1 HTTP/1.1"));
             assert!(request.contains("x-api-key: test-key"));
             assert!(request.contains("{\"isFavorite\":true}"));
             stream
@@ -1105,7 +1244,7 @@ mod tests {
             .unwrap_err();
 
         assert!(error.starts_with("Failed to update asset favorite:"));
-        assert!(server.await.unwrap()[0].starts_with("PUT /api/assets/asset-1 HTTP/1.1"));
+        assert!(server.await.unwrap()[0].starts_with("PATCH /api/assets/asset-1 HTTP/1.1"));
     }
 
     #[tokio::test]
@@ -1330,10 +1469,16 @@ mod tests {
                 let request = String::from_utf8_lossy(&request[..read]);
                 assert!(request.starts_with("POST /api/search/metadata HTTP/1.1"));
                 assert!(request.contains("x-api-key: test-key"));
-                assert!(request.contains(&format!(r#""page":{expected_page}"#)));
+                if expected_page == 1 {
+                    assert!(!request.contains(r#""page""#));
+                    assert!(!request.contains(r#""cursor""#));
+                } else {
+                    assert!(request.contains(&format!(r#""page":{expected_page}"#)));
+                }
                 assert!(request.contains(r#""size":1000"#));
-                assert!(request.contains(r#""albumIds":["album-1"]"#));
-                assert!(request.contains(r#""order":"desc""#));
+                assert!(request.contains(r#""albumIds":{"any":["album-1"]}"#));
+                assert!(request.contains(r#""trashedAt":{"eq":null}"#));
+                assert!(request.contains(r#""orderBy":{"direction":"desc","field":"fileCreatedAt"}"#));
                 assert!(request.contains(r#""withExif":true"#));
                 assert!(!request.contains("orderDirection"));
                 assert!(!request.contains("/api/albums/album-1"));
@@ -1499,6 +1644,102 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn prefers_cursor_pagination_for_album_metadata_when_server_returns_next_cursor() {
+        let (url, server) = serve_pages(vec![
+            (
+                "200 OK",
+                r#"{"assets":{"items":[{"id":"feb","type":"IMAGE","fileCreatedAt":"2025-02-10T10:00:00.000Z","exifInfo":{}}],"nextCursor":"cursor-2","nextPage":"2"}}"#,
+            ),
+            (
+                "200 OK",
+                r#"{"assets":{"items":[{"id":"march","type":"IMAGE","fileCreatedAt":"2025-03-15T10:00:00.000Z","exifInfo":{}}],"nextCursor":null,"nextPage":null}}"#,
+            ),
+        ])
+        .await;
+
+        let timeline = test_client(url, "test-key")
+            .get_album_timeline("album-1")
+            .await
+            .unwrap();
+
+        let requests = server.await.unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(!requests[0].contains(r#""cursor""#));
+        assert!(!requests[0].contains(r#""page""#));
+        assert!(requests[1].contains(r#""cursor":"cursor-2""#));
+        assert!(!requests[1].contains(r#""page""#));
+        assert_eq!(timeline.buckets.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn falls_back_to_flat_metadata_search_when_older_server_rejects_structured_filter() {
+        let (url, server) = serve_pages(vec![
+            ("400 Bad Request", r#"{"message":"property filter should not exist"}"#),
+            (
+                "200 OK",
+                r#"{"assets":{"items":[{"id":"feb","type":"IMAGE","fileCreatedAt":"2025-02-10T10:00:00.000Z","exifInfo":{}}],"nextPage":"2"}}"#,
+            ),
+            (
+                "200 OK",
+                r#"{"assets":{"items":[{"id":"march","type":"IMAGE","fileCreatedAt":"2025-03-15T10:00:00.000Z","exifInfo":{}}],"nextPage":null}}"#,
+            ),
+        ])
+        .await;
+
+        let timeline = test_client(url, "test-key")
+            .get_album_timeline("album-1")
+            .await
+            .unwrap();
+
+        let requests = server.await.unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[0].contains(r#""filter""#));
+        assert!(requests[1].contains(r#""albumIds":["album-1"]"#));
+        assert!(requests[1].contains(r#""order":"desc""#));
+        assert!(!requests[1].contains(r#""filter""#));
+        assert!(requests[2].contains(r#""page":2"#));
+        assert!(!requests[2].contains(r#""filter""#));
+        assert_eq!(timeline.buckets.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn rejects_looping_or_empty_cursor_pagination_responses() {
+        let (url, server) = serve_pages(vec![(
+            "200 OK",
+            r#"{"assets":{"items":[],"nextCursor":"cursor-2"}}"#,
+        )])
+        .await;
+        assert_eq!(
+            test_client(url, "test-key")
+                .get_album_timeline("album-1")
+                .await
+                .unwrap_err(),
+            "Invalid album timeline pagination response"
+        );
+        server.await.unwrap();
+
+        let (url, server) = serve_pages(vec![
+            (
+                "200 OK",
+                r#"{"assets":{"items":[{"id":"a","type":"IMAGE","fileCreatedAt":"2025-02-10T10:00:00.000Z"}],"nextCursor":"cursor-2"}}"#,
+            ),
+            (
+                "200 OK",
+                r#"{"assets":{"items":[{"id":"b","type":"IMAGE","fileCreatedAt":"2025-02-11T10:00:00.000Z"}],"nextCursor":"cursor-2"}}"#,
+            ),
+        ])
+        .await;
+        assert_eq!(
+            test_client(url, "test-key")
+                .get_album_timeline("album-1")
+                .await
+                .unwrap_err(),
+            "Invalid album timeline pagination response"
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn rejects_malformed_album_metadata_responses_without_exposing_the_api_key() {
         let (url, server) = serve_pages(vec![("200 OK", "{not-json")]).await;
 
@@ -1528,12 +1769,18 @@ mod tests {
         for (index, request) in requests.iter().enumerate() {
             assert!(request.starts_with("POST /api/search/metadata HTTP/1.1"));
             assert!(request.contains("x-api-key: test-key"));
-            assert!(request.contains(r#""city":"Paris""#));
+            assert!(request.contains(r#""city":{"eq":"Paris"}"#));
+            assert!(request.contains(r#""trashedAt":{"eq":null}"#));
             assert!(!request.contains("albumIds"));
             assert!(request.contains(r#""size":1000"#));
-            assert!(request.contains(r#""order":"desc""#));
+            assert!(request.contains(r#""orderBy":{"direction":"desc","field":"fileCreatedAt"}"#));
             assert!(request.contains(r#""withExif":true"#));
-            assert!(request.contains(&format!(r#""page":{}"#, index + 1)));
+            if index == 0 {
+                assert!(!request.contains(r#""page""#));
+                assert!(!request.contains(r#""cursor""#));
+            } else {
+                assert!(request.contains(&format!(r#""page":{}"#, index + 1)));
+            }
         }
         assert_eq!(
             timeline.buckets,

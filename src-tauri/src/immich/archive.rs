@@ -78,12 +78,25 @@ impl ImmichClient {
         asset_ids: &[RemoteAssetId],
         visibility: AssetVisibility,
     ) -> Result<VisibilityCall, String> {
-        let response = self
-            .request(Method::PUT, "assets")
-            .json(&json!({ "ids": asset_ids, "visibility": visibility }))
+        let payload = json!({ "ids": asset_ids, "visibility": visibility });
+        let mut response = self
+            .request(Method::PATCH, "assets")
+            .json(&payload)
             .send()
             .await
             .map_err(|_| "archive_unavailable".to_string())?;
+        // Immich < v3.0 only accepted PUT on /api/assets; PATCH became the default in v4.
+        if matches!(
+            response.status(),
+            StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
+        ) {
+            response = self
+                .request(Method::PUT, "assets")
+                .json(&payload)
+                .send()
+                .await
+                .map_err(|_| "archive_unavailable".to_string())?;
+        }
         let status = response.status();
         if status == StatusCode::BAD_REQUEST {
             return Ok(VisibilityCall::Rejected);
@@ -155,7 +168,7 @@ mod tests {
             );
             let requests = server.await.unwrap();
             assert_eq!(requests.len(), 1);
-            assert!(requests[0].starts_with("PUT /api/assets HTTP/1.1"));
+            assert!(requests[0].starts_with("PATCH /api/assets HTTP/1.1"));
             assert!(requests[0].contains("x-api-key: test-key"));
             assert!(requests[0].ends_with(&format!(
                 r#"{{"ids":["asset-1","asset-2"],"visibility":"{wire}"}}"#
@@ -190,11 +203,11 @@ mod tests {
         assert_eq!(result.changed_asset_ids, vec!["asset-1", "asset-3"]);
         let requests = server.await.unwrap();
         assert_eq!(requests.len(), 4);
-        assert!(requests[0].starts_with("PUT /api/assets HTTP/1.1"));
+        assert!(requests[0].starts_with("PATCH /api/assets HTTP/1.1"));
         assert!(requests[0]
             .ends_with(r#"{"ids":["asset-1","gone-2","asset-3"],"visibility":"timeline"}"#));
         for (request, id) in requests[1..].iter().zip(["asset-1", "gone-2", "asset-3"]) {
-            assert!(request.starts_with("PUT /api/assets HTTP/1.1"));
+            assert!(request.starts_with("PATCH /api/assets HTTP/1.1"));
             assert!(request.ends_with(&format!(r#"{{"ids":["{id}"],"visibility":"timeline"}}"#)));
         }
     }
@@ -224,7 +237,7 @@ mod tests {
         assert_eq!(requests.len(), 3);
         assert!(requests[0].ends_with(r#"{"ids":["asset-1","gone-2"],"visibility":"archive"}"#));
         for (request, id) in requests[1..].iter().zip(["asset-1", "gone-2"]) {
-            assert!(request.starts_with("PUT /api/assets HTTP/1.1"));
+            assert!(request.starts_with("PATCH /api/assets HTTP/1.1"));
             assert!(request.ends_with(&format!(r#"{{"ids":["{id}"],"visibility":"archive"}}"#)));
         }
     }
@@ -255,8 +268,28 @@ mod tests {
         assert_eq!(result.changed_asset_ids, vec!["asset-1"]);
         let requests = server.await.unwrap();
         assert_eq!(requests.len(), 1);
-        assert!(requests[0].starts_with("PUT /api/assets HTTP/1.1"));
+        assert!(requests[0].starts_with("PATCH /api/assets HTTP/1.1"));
         assert!(requests[0].ends_with(r#"{"ids":["asset-1"],"visibility":"archive"}"#));
+    }
+
+    #[tokio::test]
+    async fn falls_back_to_put_when_server_rejects_patch_on_assets() {
+        for fallback_status in ["404 Not Found", "405 Method Not Allowed"] {
+            let (url, server) =
+                serve_pages(vec![(fallback_status, "{}"), ("204 No Content", "")]).await;
+
+            let result = test_client(url, "test-key")
+                .set_assets_visibility(&ids(&["asset-1"]), AssetVisibility::Archive)
+                .await
+                .unwrap();
+
+            assert_eq!(result.changed_asset_ids, vec!["asset-1"]);
+            let requests = server.await.unwrap();
+            assert_eq!(requests.len(), 2);
+            assert!(requests[0].starts_with("PATCH /api/assets HTTP/1.1"));
+            assert!(requests[1].starts_with("PUT /api/assets HTTP/1.1"));
+            assert!(requests[1].ends_with(r#"{"ids":["asset-1"],"visibility":"archive"}"#));
+        }
     }
 
     #[tokio::test]

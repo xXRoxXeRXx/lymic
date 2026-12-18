@@ -485,7 +485,9 @@ mod tests {
         .await
         .unwrap();
 
-        assert!(request.await.unwrap().contains(r#""withDeleted":true"#));
+        let sent = request.await.unwrap();
+        assert!(sent.contains(r#""filter":{"checksum":{"eq":"photo-hash"}}"#));
+        assert!(!sent.contains("trashedAt"));
         assert_eq!(
             resolved,
             DuplicateRemoteAsset {
