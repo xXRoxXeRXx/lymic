@@ -281,9 +281,17 @@ Lymic is packaged as a strictly confined Snap package for Ubuntu and other Snap-
 - `network`: Immich server API connectivity.
 - `home`: Reading and observing local user directories configured as Watched Folders.
 - `removable-media`: Accessing photos and videos on external or removable drives (ADR-0002).
+- `udisks2`: Detecting when removable drives are mounted and unmounted (ADR-0002).
 - `password-manager-service`: Linux Secret Service keyring access for storing Immich API keys securely.
 
 The release workflow builds the `.snap` package on Ubuntu releases, attaches it to the GitHub Release, and publishes to the Canonical Snap Store via `snapcore/action-publish` using the `SNAPCRAFT_STORE_CREDENTIALS` secret. Store details and maintainer registration runbooks are recorded in [`docs/store/snap-release-record.md`](store/snap-release-record.md).
+
+`removable-media` and `udisks2` are not connected automatically unless the Snap Store has approved it. Until then, connect them once and restart Lymic:
+
+```bash
+sudo snap connect lymic:removable-media
+sudo snap connect lymic:udisks2
+```
 
 ## 12. Troubleshooting
 
@@ -291,6 +299,7 @@ The release workflow builds the `.snap` package on Ubuntu releases, attaches it 
 | --- | --- |
 | Cannot sign in | Confirm the final server URL is HTTPS, or is an opted-in loopback-only HTTP URL, has no redirect, credentials, query string, or fragment, and that the API key has the required access. |
 | Folder cannot be watched | Confirm the folder exists and the application has permission to read it. Temporarily unavailable folders remain configured and are retried. |
+| Removable drive is not detected (Linux) | Confirm that the `udisks2` service is installed and the drive is mounted. For the Snap, connect the `removable-media` and `udisks2` interfaces (see section 11) and restart Lymic. Volumes without a filesystem UUID are ignored. |
 | Assets are skipped | The bulk upload check may have found matching assets already on Immich. Review logs and server state before forcing another upload. |
 | Uploads fail or stall | Inspect the UI error state and local audit logs, verify network access and server health, then retry failed files. |
 | Application appears to close | Closing its window hides it to the system tray. Quit from the tray menu. |

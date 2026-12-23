@@ -107,6 +107,9 @@ winget install 9NLQWHTHR1FZ
 
 ```bash
 sudo snap install lymic
+# Detect and read SD cards and external drives
+sudo snap connect lymic:removable-media
+sudo snap connect lymic:udisks2
 ```
 
 **Arch Linux (AUR)** — `paru -S lymic-bin` or `yay -S lymic-bin`

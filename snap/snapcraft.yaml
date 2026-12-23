@@ -50,6 +50,7 @@ apps:
       - network
       - home
       - removable-media
+      - udisks2
       - password-manager-service
 
 parts:

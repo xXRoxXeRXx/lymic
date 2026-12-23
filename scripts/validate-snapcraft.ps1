@@ -72,7 +72,7 @@ if ($yamlContent -notmatch 'extensions:\s*\[[^\]]*gnome[^\]]*\]' -and $yamlConte
 }
 
 # Validate required plugs
-$requiredPlugs = @("network", "home", "removable-media", "password-manager-service")
+$requiredPlugs = @("network", "home", "removable-media", "udisks2", "password-manager-service")
 foreach ($plug in $requiredPlugs) {
     if ($yamlContent -notmatch "(?m)^\s*-\s*$plug\b") {
         $errors += "Missing required plug: '$plug'"

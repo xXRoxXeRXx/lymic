@@ -56,12 +56,24 @@ impl WatcherState {
         }
 
         if let Err(error) = self.watcher.unwatch(path) {
-            if !matches!(&error.kind, notify::ErrorKind::WatchNotFound) {
+            if !is_already_released(&error) {
                 return Err(error);
             }
         }
         self.watched_paths.remove(path);
         Ok(())
+    }
+}
+
+/// Whether unwatching failed only because the operating system had dropped the watch before.
+fn is_already_released(error: &notify::Error) -> bool {
+    match &error.kind {
+        notify::ErrorKind::WatchNotFound => true,
+        // Linux drops the inotify watches of an unmounted volume, and releasing them afterwards
+        // fails with EINVAL. The path must not stay registered, or a remount is never watched.
+        #[cfg(target_os = "linux")]
+        notify::ErrorKind::Io(error) => error.kind() == std::io::ErrorKind::InvalidInput,
+        _ => false,
     }
 }
 
@@ -104,6 +116,16 @@ mod tests {
         ));
         std::fs::create_dir(&path).unwrap();
         path
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_watch_dropped_by_an_unmount_counts_as_released() {
+        let dropped = std::io::Error::from_raw_os_error(22); // EINVAL
+        let denied = std::io::Error::from_raw_os_error(13); // EACCES
+
+        assert!(is_already_released(&notify::Error::io(dropped)));
+        assert!(!is_already_released(&notify::Error::io(denied)));
     }
 
     #[test]

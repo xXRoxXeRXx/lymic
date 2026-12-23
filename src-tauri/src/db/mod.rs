@@ -9,7 +9,9 @@ pub use folders::{
     add_folder, bind_removable_folder, get_folders, remap_watched_folder_path, remove_folder,
     update_exclusion_patterns, WatchedFolder,
 };
-pub use folders::{get_removable_folders_by_volume, RemovableFolderBinding};
+pub use folders::{
+    get_all_removable_folders, get_removable_folders_by_volume, RemovableFolderBinding,
+};
 pub use init::{init, DatabaseStatus};
 pub use queue::{
     complete_sync_job_if_finished, discard_pending_sync_paths, enqueue_upload_units,

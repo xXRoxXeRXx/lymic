@@ -53,7 +53,13 @@ export function validateSnapcraftConfig(
   }
 
   // Plugs checks
-  const requiredPlugs = ["network", "home", "removable-media", "password-manager-service"];
+  const requiredPlugs = [
+    "network",
+    "home",
+    "removable-media",
+    "udisks2",
+    "password-manager-service",
+  ];
   for (const plug of requiredPlugs) {
     const plugRegex = new RegExp(`-\\s*${plug}\\b`);
     if (!plugRegex.test(yamlContent)) {

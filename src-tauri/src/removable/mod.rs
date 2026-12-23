@@ -2,6 +2,12 @@ pub(crate) mod coordinator;
 pub(crate) mod model;
 pub(crate) mod monitor;
 
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+mod mounted;
+
+#[cfg(any(target_os = "macos", test))]
+mod disk_description;
+
 #[cfg(target_os = "windows")]
 pub(crate) mod windows;
 

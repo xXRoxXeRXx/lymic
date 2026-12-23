@@ -145,6 +145,16 @@ pub async fn get_removable_folders_by_volume(
     .await
 }
 
+pub async fn get_all_removable_folders(
+    pool: &SqlitePool,
+) -> Result<Vec<RemovableFolderBinding>, sqlx::Error> {
+    sqlx::query_as::<_, RemovableFolderBinding>(
+        "SELECT watched_folder_id, volume_id, relative_path FROM removable_watched_folders",
+    )
+    .fetch_all(pool)
+    .await
+}
+
 #[cfg(test)]
 pub async fn unbind_removable_folder(
     pool: &SqlitePool,
