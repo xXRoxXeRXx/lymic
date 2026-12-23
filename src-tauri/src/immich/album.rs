@@ -687,7 +687,10 @@ mod tests {
     #[tokio::test]
     async fn checksum_search_falls_back_to_flat_query_with_deleted_on_older_servers() {
         let (url, server) = crate::immich::test_support::serve_pages(vec![
-            ("400 Bad Request", r#"{"message":"property filter should not exist"}"#),
+            (
+                "400 Bad Request",
+                r#"{"message":"property filter should not exist"}"#,
+            ),
             (
                 "200 OK",
                 r#"{"assets":{"items":[{"id":"trashed-id","isTrashed":true}]}}"#,
