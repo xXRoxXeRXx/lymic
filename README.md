@@ -107,6 +107,8 @@ winget install 9NLQWHTHR1FZ
 
 ```bash
 sudo snap install lymic
+# Store the API key in the system keyring (needed to sign in)
+sudo snap connect lymic:password-manager-service
 # Detect and read SD cards and external drives
 sudo snap connect lymic:removable-media
 sudo snap connect lymic:udisks2

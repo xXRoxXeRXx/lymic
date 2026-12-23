@@ -286,9 +286,10 @@ Lymic is packaged as a strictly confined Snap package for Ubuntu and other Snap-
 
 The release workflow builds the `.snap` package on Ubuntu releases, attaches it to the GitHub Release, and publishes to the Canonical Snap Store via `snapcore/action-publish` using the `SNAPCRAFT_STORE_CREDENTIALS` secret. Store details and maintainer registration runbooks are recorded in [`docs/store/snap-release-record.md`](store/snap-release-record.md).
 
-`removable-media` and `udisks2` are not connected automatically unless the Snap Store has approved it. Until then, connect them once and restart Lymic:
+`password-manager-service`, `removable-media` and `udisks2` are not connected automatically unless the Snap Store has approved it. Until then, connect them once and restart Lymic. `password-manager-service` is needed to sign in, because Lymic stores the API key in the system keyring; the other two are only needed for removable drives.
 
 ```bash
+sudo snap connect lymic:password-manager-service
 sudo snap connect lymic:removable-media
 sudo snap connect lymic:udisks2
 ```
@@ -297,7 +298,7 @@ sudo snap connect lymic:udisks2
 
 | Symptom | Check |
 | --- | --- |
-| Cannot sign in | Confirm the final server URL is HTTPS, or is an opted-in loopback-only HTTP URL, has no redirect, credentials, query string, or fragment, and that the API key has the required access. |
+| Cannot sign in | Confirm the final server URL is HTTPS, or is an opted-in loopback-only HTTP URL, has no redirect, credentials, query string, or fragment, and that the API key has the required access. For the Snap, also connect the `password-manager-service` interface (see section 11) and restart Lymic. |
 | Folder cannot be watched | Confirm the folder exists and the application has permission to read it. Temporarily unavailable folders remain configured and are retried. |
 | Removable drive is not detected (Linux) | Confirm that the `udisks2` service is installed and the drive is mounted. For the Snap, connect the `removable-media` and `udisks2` interfaces (see section 11) and restart Lymic. Volumes without a filesystem UUID are ignored. |
 | Assets are skipped | The bulk upload check may have found matching assets already on Immich. Review logs and server state before forcing another upload. |
