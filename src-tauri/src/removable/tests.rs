@@ -375,12 +375,16 @@ async fn known_volume_arrival_with_same_mount_reconciles_watcher_and_triggers_sc
     let detected = deps.emitter.detected.lock().unwrap().clone();
     assert_eq!(detected.len(), 0);
 
-    // Watcher reconciled without unwatching since path is identical
+    // The watch is replaced although the path is identical: the previous one can belong to the
+    // empty mount point the volume now covers.
     let norm_path =
         crate::media::paths::canonicalize_folder_path(std::path::Path::new(folder_path))
             .to_string_lossy()
             .to_string();
-    assert!(deps.watcher.unwatched.lock().unwrap().is_empty());
+    assert_eq!(
+        *deps.watcher.unwatched.lock().unwrap(),
+        vec![norm_path.clone()]
+    );
     let watched = deps.watcher.watched.lock().unwrap().clone();
     assert_eq!(watched, vec![norm_path.clone()]);
 
@@ -850,4 +854,201 @@ async fn remount_scan_uses_the_persisted_folder_path_for_a_volume_root_mount() {
     let triggered = deps.scan_trigger.triggered.lock().unwrap().clone();
     assert_eq!(triggered.len(), 1);
     assert_eq!(triggered[0].folder.path, persisted.path);
+}
+
+fn volume_at(volume_id: &str, mount_path: &str) -> VolumeInfo {
+    VolumeInfo {
+        volume_id: volume_id.to_string(),
+        mount_path: mount_path.to_string(),
+        display_name: "EOS_DIGITAL".to_string(),
+    }
+}
+
+async fn folder_path(pool: &SqlitePool, folder_id: i64) -> std::path::PathBuf {
+    let folders = crate::db::get_folders(pool).await.unwrap();
+    let folder = folders.into_iter().find(|f| f.id == folder_id).unwrap();
+    crate::media::paths::normalize_path_lexical(std::path::Path::new(&folder.path))
+}
+
+async fn synced_paths(pool: &SqlitePool) -> Vec<(String, std::path::PathBuf)> {
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT file_hash, local_path FROM sync_state ORDER BY file_hash")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    rows.into_iter()
+        .map(|(hash, path)| {
+            let path = crate::media::paths::normalize_path_lexical(std::path::Path::new(&path));
+            (hash, path)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn cards_that_reuse_one_mount_path_keep_their_own_folder_and_sync_records() {
+    let (first_mount, second_mount) = if cfg!(windows) {
+        ("E:\\", "F:\\")
+    } else {
+        ("/media/user/EOS_DIGITAL", "/media/user/EOS_DIGITAL1")
+    };
+    let on = |mount: &str, path: &str| {
+        crate::media::paths::normalize_path_lexical(&std::path::Path::new(mount).join(path))
+    };
+    let pool = test_pool().await;
+    let deps = TestCoordinatorDeps::default();
+    let active = ActiveRemovableVolumes::new();
+    let coordinator = deps
+        .coordinator(pool.clone())
+        .with_active_volumes(active.clone());
+
+    let mut folder_ids = Vec::new();
+    for (card, mount) in [("card-a", first_mount), ("card-b", second_mount)] {
+        let path = on(mount, "DCIM");
+        let id = crate::db::add_folder(&pool, &path.to_string_lossy(), None)
+            .await
+            .unwrap();
+        crate::db::bind_removable_folder(&pool, id, card, "DCIM")
+            .await
+            .unwrap();
+        // Cameras number their files alike, so the records collide on the shared path.
+        sqlx::query(
+            "INSERT INTO sync_state (local_path, file_hash, last_modified, size, status) \
+             VALUES (?, ?, 1, 1, 'synced')",
+        )
+        .bind(path.join("IMG_1.JPG").to_string_lossy().to_string())
+        .bind(card)
+        .execute(&pool)
+        .await
+        .unwrap();
+        folder_ids.push(id);
+    }
+
+    // Only the second card is inserted, and gets the path of the absent first one.
+    coordinator
+        .handle_event(VolumeEvent::Arrival(volume_at("card-b", first_mount)))
+        .await
+        .unwrap();
+    assert_eq!(
+        folder_path(&pool, folder_ids[1]).await,
+        on(first_mount, "DCIM")
+    );
+    assert!(!folder_path(&pool, folder_ids[0])
+        .await
+        .starts_with(first_mount));
+    let scans = deps.scan_trigger.triggered.lock().unwrap().clone();
+    assert_eq!(scans.len(), 1);
+    assert_eq!(scans[0].folder.id, folder_ids[1]);
+
+    // The first card returns at a new path with its own records.
+    coordinator
+        .handle_event(VolumeEvent::Arrival(volume_at("card-a", second_mount)))
+        .await
+        .unwrap();
+    assert_eq!(
+        folder_path(&pool, folder_ids[0]).await,
+        on(second_mount, "DCIM")
+    );
+    assert_eq!(
+        synced_paths(&pool).await,
+        [
+            ("card-a".to_string(), on(second_mount, "DCIM/IMG_1.JPG")),
+            ("card-b".to_string(), on(first_mount, "DCIM/IMG_1.JPG")),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_volume_does_not_take_over_a_folder_of_an_absent_one() {
+    let mount = if cfg!(windows) {
+        "E:\\"
+    } else {
+        "/media/user/SD"
+    };
+    let pool = test_pool().await;
+    let deps = TestCoordinatorDeps::default();
+    let coordinator = deps.coordinator(pool.clone());
+    let folder_id = crate::db::add_folder(&pool, mount, None).await.unwrap();
+    crate::db::bind_removable_folder(&pool, folder_id, "card-a", "")
+        .await
+        .unwrap();
+
+    coordinator
+        .handle_event(VolumeEvent::Arrival(volume_at("card-c", mount)))
+        .await
+        .unwrap();
+
+    assert_eq!(deps.emitter.detected.lock().unwrap().len(), 1);
+    assert!(deps.scan_trigger.triggered.lock().unwrap().is_empty());
+    assert!(!folder_path(&pool, folder_id).await.starts_with(mount));
+
+    coordinator
+        .handle_event(VolumeEvent::Arrival(volume_at("card-a", mount)))
+        .await
+        .unwrap();
+    assert_eq!(
+        folder_path(&pool, folder_id).await,
+        crate::media::paths::normalize_path_lexical(std::path::Path::new(mount))
+    );
+}
+
+#[tokio::test]
+async fn a_folder_on_a_volume_mounted_inside_the_arrived_one_keeps_its_path() {
+    let (outer, inner) = if cfg!(windows) {
+        ("E:\\", "E:\\inner")
+    } else {
+        ("/mnt/outer", "/mnt/outer/inner")
+    };
+    let pool = test_pool().await;
+    let active = ActiveRemovableVolumes::new();
+    active.insert(volume_at("inner", inner));
+    let coordinator = TestCoordinatorDeps::default()
+        .coordinator(pool.clone())
+        .with_active_volumes(active);
+    let folder_id = crate::db::add_folder(&pool, inner, None).await.unwrap();
+    crate::db::bind_removable_folder(&pool, folder_id, "inner", "")
+        .await
+        .unwrap();
+
+    coordinator
+        .handle_event(VolumeEvent::Arrival(volume_at("outer", outer)))
+        .await
+        .unwrap();
+    assert_eq!(
+        folder_path(&pool, folder_id).await,
+        std::path::PathBuf::from(inner)
+    );
+}
+
+#[tokio::test]
+async fn an_existing_unbound_folder_is_bound_when_its_volume_arrives() {
+    let mount = std::env::temp_dir().join(format!("lymic-mount-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(mount.join("DCIM")).unwrap();
+    let pool = test_pool().await;
+    let deps = TestCoordinatorDeps::default();
+    let coordinator = deps.coordinator(pool.clone());
+    let mut folder_ids = Vec::new();
+    for name in ["DCIM", "missing"] {
+        let path = mount.join(name).to_string_lossy().to_string();
+        folder_ids.push(crate::db::add_folder(&pool, &path, None).await.unwrap());
+    }
+
+    let volume = volume_at("card-a", &mount.to_string_lossy());
+    let result = coordinator.handle_event(VolumeEvent::Arrival(volume)).await;
+    std::fs::remove_dir_all(&mount).unwrap();
+    result.unwrap();
+
+    let bound = crate::db::get_removable_folder_binding(&pool, folder_ids[0])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(bound.volume_id, "card-a");
+    assert_eq!(bound.relative_path, "DCIM");
+    assert!(
+        crate::db::get_removable_folder_binding(&pool, folder_ids[1])
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(deps.emitter.detected.lock().unwrap().is_empty());
+    assert_eq!(deps.emitter.remounted.lock().unwrap().len(), 1);
 }

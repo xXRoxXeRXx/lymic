@@ -8,9 +8,9 @@ use seams::{
     TauriFolderEffects,
 };
 
-pub(crate) use registration::RegisterFolderParams;
 #[cfg(test)]
 pub(crate) use registration::RemovableVolumeBinding;
+pub(crate) use registration::{detect_removable_binding_for_path, RegisterFolderParams};
 pub(crate) use removal::RemoveFolderResult;
 pub(crate) use seams::{
     FolderScanTrigger, FolderWatcher, NotifyFolderWatcher, TauriFolderScanTrigger,

@@ -63,6 +63,15 @@ tauri-plugin-autostart = "2"
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
 
+# Removable-volume monitoring through Disk Arbitration (`removable::macos`, ADR-0002).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = "0.3.2"
+objc2-disk-arbitration = "0.3.2"
+
+# Removable-volume monitoring through UDisks2 (`removable::linux`, ADR-0002).
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "5"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",

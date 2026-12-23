@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Removable volumes on macOS and Linux**:
+  - Lymic now detects SD cards and external drives on macOS and Linux, including those already connected at startup, and resumes their watched folders when they are reconnected, even under a different path. Linux requires UDisks2, which most desktop distributions include. Volumes without a filesystem UUID are ignored. Folders you already watch on such a drive are recognized the next time it is connected.
+  - The Snap declares the `udisks2` interface. Until the Snap Store connects it automatically, run `sudo snap connect lymic:udisks2` and restart Lymic.
+
+### Fixed
+- **Cards that share a drive letter or name**: A second card that is connected at the path another card used before now resumes its own watched folder. Until the other card returns, its folder is listed under `disconnected-volume:/`.
+
 ## [0.40.0] - 2026-11-25
 
 ### Added

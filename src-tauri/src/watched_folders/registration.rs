@@ -299,7 +299,7 @@ where
     Ok(id)
 }
 
-fn detect_removable_binding_for_path(
+pub(crate) fn detect_removable_binding_for_path(
     active_volumes: &ActiveRemovableVolumes,
     path: &Path,
 ) -> Option<RemovableVolumeBinding> {

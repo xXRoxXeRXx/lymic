@@ -37,6 +37,7 @@ apps:
       - network
       - home
       - removable-media
+      - udisks2
       - password-manager-service
 `;
 
@@ -87,6 +88,14 @@ describe("snapcraft validator", () => {
 
     expect(result.valid).toBe(false);
     expect(result.errors).toContain("Missing required plug: 'removable-media'");
+  });
+
+  it("detects missing udisks2 plug", () => {
+    const withoutUdisks = SAMPLE_VALID_SNAPCRAFT.replace("- udisks2", "");
+    const result = validateSnapcraftConfig(withoutUdisks, defaultExpected);
+
+    expect(result.valid).toBe(false);
+    expect(result.errors).toContain("Missing required plug: 'udisks2'");
   });
 
   it("detects missing network plug", () => {

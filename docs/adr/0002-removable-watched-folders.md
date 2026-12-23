@@ -13,5 +13,10 @@ Watched folders located on removable storage (such as SD cards) are bound to a s
 
 - Database schema migration `0006_removable_watched_folders.sql` adds `removable_watched_folders` linked to `watched_folders.id`.
 - Changing mount paths triggers an atomic database transaction that updates `watched_folders.path` alongside descendant paths in `sync_state.local_path` and `sync_queue.local_path`.
-- Volume monitoring is currently implemented only on Windows through `WindowsRemovableMediaMonitor` and `WM_DEVICECHANGE`. `MacOsRemovableMediaMonitor` and `LinuxRemovableMediaMonitor` are no-op stubs; macOS Disk Arbitration and Linux udev integration have not yet been implemented, so removable-volume arrival and remount reconciliation are unavailable on those platforms.
+- Volume monitoring is implemented on Windows through `WM_DEVICECHANGE`, on macOS through Disk Arbitration and on Linux through UDisks2 on the system D-Bus. UDisks2 replaces the originally planned udev integration because it reports mounts, filesystem UUIDs and removability together, and is reachable from a strictly confined Snap.
+- On macOS and Linux a volume is identified only by the filesystem UUID the operating system reports. Volumes without one are ignored; no fallback identifier is derived. On Linux a btrfs subvolume is identified by the filesystem UUID and the subvolume path, because subvolumes share one UUID but hold different content; bind mounts of a single directory are ignored.
+- On Linux, every volume of a drive that also holds system mounts such as `/`, `/boot/firmware` or `/home` is ignored, so a system booted from an SD card or USB drive does not offer its own partitions.
+- Mount paths are reused by different volumes. When a volume arrives at the last path of an absent one, the absent volume's Watched Folders and their sync records move to a `disconnected-volume:/…` placeholder path until that volume returns.
+- When a volume arrives, existing Watched Folders on it that have no volume identity yet are bound to it.
+- Linux without a running or activatable UDisks2 service, and a Snap whose `udisks2` interface is not connected, have no removable-volume monitoring. Lymic logs a warning at startup and otherwise works normally.
 - Removable watched folders support optional target albums through `target_album_id` just like standard watched folders.
