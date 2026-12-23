@@ -35,14 +35,15 @@ enum VisibilityCall {
 impl ImmichClient {
     /// Sets the visibility of Remote Assets, preferring one bulk request and falling back to one request per asset.
     ///
-    /// Bulk `PUT assets` with `{"ids": [...], "visibility": ...}` answers 204 without a per-asset
-    /// result; the permission is `asset.update`. Observed on Immich v3.4.1 (one server version
+    /// Bulk `PATCH assets` with `{"ids": [...], "visibility": ...}` answers 204 without a per-asset
+    /// result; the permission is `asset.update`. A 404 or 405 repeats the request as `PUT assets`, the
+    /// only method older servers accept. Observed with `PUT` on Immich v3.4.1 (one server version
     /// only, see the Application Map): one unknown or unowned ID fails the whole request with 400 and
     /// changes nothing, and an asset already in the target state is harmless. A 2xx bulk answer is
     /// therefore trusted for the whole selection, and a 400 makes each asset be updated on its own with
-    /// the same verified `PUT assets` endpoint and a single-element `ids` array (2xx means changed, 400
-    /// means that asset failed), so a stale ID cannot block the others. A single asset is never requested
-    /// twice. The server also accepts `hidden` and `locked`; only `AssetVisibility` keeps Lymic from sending them.
+    /// the same `assets` endpoint and a single-element `ids` array (2xx means changed, 400
+    /// means that asset failed), so a stale ID cannot block the others. Apart from the
+    /// `PUT` fallback, a single asset is never requested twice. The server also accepts `hidden` and `locked`; only `AssetVisibility` keeps Lymic from sending them.
     ///
     /// Failures abort the whole call with a credential-free code: `archive_authentication_required`
     /// (401), `archive_permission_denied:asset.update` (403) and `archive_unavailable` otherwise
