@@ -7,13 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-12-23
+
 ### Added
 - **Removable volumes on macOS and Linux**:
   - Lymic now detects SD cards and external drives on macOS and Linux, including those already connected at startup, and resumes their watched folders when they are reconnected, even under a different path. Linux requires UDisks2, which most desktop distributions include. Volumes without a filesystem UUID are ignored. Folders you already watch on such a drive are recognized the next time it is connected.
   - The Snap declares the `udisks2` interface. Until the Snap Store connects it automatically, run `sudo snap connect lymic:udisks2` and restart Lymic.
 
+### Changed
+- **Immich v4**: Lymic uses the current Immich endpoints for favorites, archiving and search, and falls back to the previous ones on older servers.
+- **Snap sign-in**: The documentation now tells Snap users to run `sudo snap connect lymic:password-manager-service`, which Lymic needs to store the API key.
+
 ### Fixed
 - **Cards that share a drive letter or name**: A second card that is connected at the path another card used before now resumes its own watched folder. Until the other card returns, its folder is listed under `disconnected-volume:/`.
+
+### Security
+- **Downloads**: The save dialog for a single photo or video is now opened by the native part of Lymic, so the app's web view can no longer choose where a file is written. A download stops if you sign out while the dialog is open.
+- **Signing out**: Requests that are still running can no longer bring back the credentials or cached thumbnails of the signed-out account.
+- **Cached media**: Thumbnails, previews and videos are no longer kept in the web view's own cache. On Windows, the cache left by earlier versions is cleared once at startup.
+- **Hardening**: Limits on the size of profile and person image responses, stricter checks of media types and asset IDs, a tighter content security policy, and external links limited to `http` and `https`.
 
 ## [0.40.0] - 2026-11-25
 
