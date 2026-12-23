@@ -91,7 +91,7 @@ These permissions were checked against the Immich v3.4.1 source. Which behavior 
 
 ### Download
 
-Download the latest installer from the [Lymic releases](https://github.com/xXRoxXeRXx/lymic/releases) page, or install from a store or package manager:
+Download the latest installer from the [Lymic releases](https://github.com/xXRoxXeRXx/lymic/releases) page, or install from a store:
 
 **Windows (Microsoft Store)**
 
@@ -113,10 +113,6 @@ sudo snap connect lymic:password-manager-service
 sudo snap connect lymic:removable-media
 sudo snap connect lymic:udisks2
 ```
-
-**Arch Linux (AUR)** — `paru -S lymic-bin` or `yay -S lymic-bin`
-
-**macOS (Homebrew)** — `brew tap xXRoxXeRXx/tap && brew install --cask lymic` ([guide](docs/homebrew-cask.md))
 
 > [!IMPORTANT]
 > **macOS:** Lymic has no paid Apple Developer certificate, so macOS may block it as "unidentified" or "damaged". Drag it into **Applications**, then right-click it and choose **Open**. If it is still reported as damaged, run `xattr -cr /Applications/Lymic.app`.
