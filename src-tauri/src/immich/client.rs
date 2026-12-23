@@ -1594,8 +1594,7 @@ mod tests {
 
     #[tokio::test]
     async fn set_asset_favorite_uses_patch_and_falls_back_to_put_for_older_servers() {
-        let (url, server) =
-            crate::immich::test_support::serve_pages(vec![("200 OK", "{}")]).await;
+        let (url, server) = crate::immich::test_support::serve_pages(vec![("200 OK", "{}")]).await;
         crate::immich::test_support::test_client(url, "test-key")
             .set_asset_favorite("asset-1", true)
             .await
