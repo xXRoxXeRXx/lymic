@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use tauri_plugin_dialog::DialogExt;
 
@@ -26,36 +26,81 @@ pub(crate) async fn set_asset_favorite(asset_id: String, is_favorite: bool) -> R
 
 #[tauri::command]
 pub(crate) async fn download_asset(
+    window: tauri::WebviewWindow,
     asset_id: String,
-    destination_path: String,
-) -> Result<(), String> {
-    ImmichSession::with_stored_credentials(|client| async move {
-        client
-            .download_asset(&asset_id, Path::new(&destination_path))
-            .await
+) -> Result<bool, String> {
+    let session = ImmichSession::from_stored_credentials()?;
+    download_asset_with(&session, asset_id, |suggested_file_name| {
+        choose_download_destination(&window, suggested_file_name)
     })
     .await
 }
 
+/// Opens the native save dialog. Download destinations come only from here, never from the
+/// WebView, so a compromised frontend cannot choose where a file is written.
+fn choose_download_destination(
+    window: &tauri::WebviewWindow,
+    suggested_file_name: &str,
+) -> Result<Option<PathBuf>, String> {
+    let Some(destination) = window
+        .dialog()
+        .file()
+        .set_parent(window)
+        .set_file_name(suggested_file_name)
+        .blocking_save_file()
+    else {
+        return Ok(None);
+    };
+    destination
+        .as_path()
+        .map(|path| Some(path.to_path_buf()))
+        .ok_or_else(|| "Selected download destination is not a local path".to_string())
+}
+
+/// The save dialog can stay open for any time, so a Download must not go on with the account of a
+/// user who signed out meanwhile.
+fn ensure_still_signed_in(session: &ImmichSession) -> Result<(), String> {
+    if session.is_current() {
+        Ok(())
+    } else {
+        Err("Not authenticated".to_string())
+    }
+}
+
+/// Offers the asset's original filename to `choose_destination` (which returns `None` when the
+/// user cancels) and saves the original there. Returns whether a file was saved.
+async fn download_asset_with(
+    session: &ImmichSession,
+    asset_id: String,
+    choose_destination: impl FnOnce(&str) -> Result<Option<PathBuf>, String>,
+) -> Result<bool, String> {
+    let details = session
+        .run(|client| {
+            let asset_id = asset_id.clone();
+            async move { client.get_asset_details(&asset_id).await }
+        })
+        .await?;
+    let file_name = details
+        .original_file_name
+        .ok_or_else(|| "Original file name is unavailable".to_string())?;
+    let Some(destination_path) = choose_destination(&file_name)? else {
+        return Ok(false);
+    };
+    ensure_still_signed_in(session)?;
+    session
+        .run(|client| async move { client.download_asset(&asset_id, &destination_path).await })
+        .await?;
+    Ok(true)
+}
+
 #[tauri::command]
 pub(crate) async fn download_archive(
-    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     asset_ids: Vec<String>,
 ) -> Result<(), String> {
     let session = ImmichSession::from_stored_credentials()?;
     download_archive_with(&session, asset_ids, |suggested_file_name| {
-        let Some(destination) = app
-            .dialog()
-            .file()
-            .set_file_name(suggested_file_name)
-            .blocking_save_file()
-        else {
-            return Ok(None);
-        };
-        destination
-            .as_path()
-            .map(|path| Some(path.to_path_buf()))
-            .ok_or_else(|| "Selected download destination is not a local path".to_string())
+        choose_download_destination(&window, suggested_file_name)
     })
     .await
 }
@@ -73,6 +118,7 @@ async fn download_archive_with(
     let Some(destination_path) = choose_destination(archive.suggested_file_name())? else {
         return Ok(());
     };
+    ensure_still_signed_in(session)?;
     session.save_archive(archive, &destination_path).await
 }
 
@@ -265,6 +311,107 @@ mod tests {
             stream.write_all(body).await.unwrap();
         });
         format!("http://{address}")
+    }
+
+    async fn serve_asset(file_name: &'static str) -> crate::immich::test_support::RoutedServer {
+        crate::immich::test_support::serve_routes(move |request| {
+            let body = if request.target.ends_with("/original") {
+                "original".to_string()
+            } else {
+                serde_json::json!({ "originalFileName": file_name }).to_string()
+            };
+            ("200 OK".to_string(), body)
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn offers_the_sanitized_original_filename_and_saves_the_asset_there() {
+        let server = serve_asset("../../Startup/IMG_1.jpg").await;
+        let session =
+            ImmichSession::from_credentials(AuthConfig::test_fixture(&server.url)).unwrap();
+        let destination = temporary_destination();
+        let offered = RefCell::new(None);
+
+        let saved = download_asset_with(&session, "asset-1".to_string(), |name| {
+            *offered.borrow_mut() = Some(name.to_string());
+            Ok(Some(destination.clone()))
+        })
+        .await
+        .unwrap();
+
+        assert!(saved);
+        assert_eq!(offered.borrow().as_deref(), Some("IMG_1.jpg"));
+        assert_eq!(std::fs::read(&destination).unwrap(), b"original");
+        std::fs::remove_file(&destination).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_asset_download_reports_it_and_never_requests_the_original() {
+        let server = serve_asset("IMG_1.jpg").await;
+        let session =
+            ImmichSession::from_credentials(AuthConfig::test_fixture(&server.url)).unwrap();
+
+        let result = download_asset_with(&session, "asset-1".to_string(), |_| Ok(None)).await;
+
+        assert_eq!(result, Ok(false));
+        assert!(server
+            .requests()
+            .iter()
+            .all(|request| !request.target.ends_with("/original")));
+    }
+
+    #[tokio::test]
+    async fn signing_out_during_the_save_dialog_stops_an_asset_download() {
+        let server = serve_asset("IMG_1.jpg").await;
+        let session = ImmichSession::from_credentials(AuthConfig::test_fixture(&server.url))
+            .unwrap()
+            .signed_out();
+        let destination = temporary_destination();
+
+        let result = download_asset_with(&session, "asset-1".to_string(), |_| {
+            Ok(Some(destination.clone()))
+        })
+        .await;
+
+        assert_eq!(result, Err("Not authenticated".to_string()));
+        assert!(!destination.exists());
+        assert!(server
+            .requests()
+            .iter()
+            .all(|request| !request.target.ends_with("/original")));
+    }
+
+    #[tokio::test]
+    async fn signing_out_during_the_save_dialog_stops_an_archive_download() {
+        let config = AuthConfig::test_fixture(&serve_archive(7, b"archive").await);
+        let session = ImmichSession::from_credentials(config)
+            .unwrap()
+            .signed_out();
+        let destination = temporary_destination();
+
+        let result = download_archive_with(&session, vec!["asset-1".to_string()], |_| {
+            Ok(Some(destination.clone()))
+        })
+        .await;
+
+        assert_eq!(result, Err("Not authenticated".to_string()));
+        assert!(!destination.exists());
+    }
+
+    #[tokio::test]
+    async fn an_asset_without_a_filename_never_asks_for_a_destination() {
+        let server = serve_asset("").await;
+        let session =
+            ImmichSession::from_credentials(AuthConfig::test_fixture(&server.url)).unwrap();
+
+        let error = download_asset_with(&session, "asset-1".to_string(), |_| {
+            panic!("must not ask for a destination")
+        })
+        .await
+        .unwrap_err();
+
+        assert_eq!(error, "Original file name is unavailable");
     }
 
     #[tokio::test]

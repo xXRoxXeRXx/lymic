@@ -33,7 +33,7 @@ it("shows permission errors from the desktop adapter separately from an empty li
   const state = createMapController({ getMapMarkers: vi.fn().mockRejectedValue("map_permission_denied:map.read") });
   await state.refresh();
   const desktop = {
-    getAssetDetails: vi.fn(), setAssetFavorite: vi.fn(), chooseDownloadDestination: vi.fn(),
+    getAssetDetails: vi.fn(), setAssetFavorite: vi.fn(),
     downloadAsset: vi.fn(), downloadArchive: vi.fn(), addAssetsToAlbum: vi.fn(), openExternalUrl: vi.fn(),
   };
   const albumCatalogue = createTargetAlbumCatalogue({ getAlbums: vi.fn(), createAlbum: vi.fn() });
@@ -49,7 +49,7 @@ it("opens the selected video thumbnail using the shared Lightbox", async () => {
   mapHarness.features = [{ properties: { id: "video-1" }, geometry: { type: "Point", coordinates: [13, 52] } }];
   const state = createMapController({ getMapMarkers: vi.fn() });
   const details = { assetType: "VIDEO", takenAt: "2023-12-25T12:30:00Z", imageWidth: 10, imageHeight: 10, cameraMake: null, cameraModel: null, fileSize: null, isFavorite: false, originalFileName: "video.mp4", city: null, state: null, country: null, fNumber: null, exposureTime: null, iso: null, focalLength: null, lensModel: null };
-  const desktop = { getAssetDetails: vi.fn().mockResolvedValue(details), setAssetFavorite: vi.fn().mockResolvedValue(undefined), chooseDownloadDestination: vi.fn(), downloadAsset: vi.fn(), downloadArchive: vi.fn(), addAssetsToAlbum: vi.fn(), openExternalUrl: vi.fn() };
+  const desktop = { getAssetDetails: vi.fn().mockResolvedValue(details), setAssetFavorite: vi.fn().mockResolvedValue(undefined), downloadAsset: vi.fn(), downloadArchive: vi.fn(), addAssetsToAlbum: vi.fn(), openExternalUrl: vi.fn() };
   const albumCatalogue = createTargetAlbumCatalogue({ getAlbums: vi.fn(), createAlbum: vi.fn() });
   render(MapView, { mapState: state, active: true, desktop, albumCatalogue, serverUrl: "" });
   mapHarness.handlers.get("moveend")?.();
@@ -79,7 +79,7 @@ it("opens the selected video thumbnail using the shared Lightbox", async () => {
 it("limits simultaneous visible thumbnail requests", async () => {
   mapHarness.features = Array.from({ length: 12 }, (_, index) => ({ properties: { id: `asset-${index}` }, geometry: { type: "Point", coordinates: [index, 0] } }));
   const state = createMapController({ getMapMarkers: vi.fn() });
-  const desktop = { getAssetDetails: vi.fn(), setAssetFavorite: vi.fn(), chooseDownloadDestination: vi.fn(), downloadAsset: vi.fn(), downloadArchive: vi.fn(), addAssetsToAlbum: vi.fn(), openExternalUrl: vi.fn() };
+  const desktop = { getAssetDetails: vi.fn(), setAssetFavorite: vi.fn(), downloadAsset: vi.fn(), downloadArchive: vi.fn(), addAssetsToAlbum: vi.fn(), openExternalUrl: vi.fn() };
   const albumCatalogue = createTargetAlbumCatalogue({ getAlbums: vi.fn(), createAlbum: vi.fn() });
   render(MapView, { mapState: state, active: true, desktop, albumCatalogue, serverUrl: "" });
   mapHarness.handlers.get("moveend")?.();
@@ -96,7 +96,7 @@ it("reaches the last member of a large location and navigates across result page
   mapHarness.leaves.mockImplementation(async (_cluster: number, limit: number, offset: number) =>
     Array.from({ length: Math.min(limit, 300000 - offset) }, (_, i) => ({ properties: { id: `asset-${offset + i}` } })));
   const details = { assetType: "IMAGE", imageWidth: 10, imageHeight: 10, cameraMake: null, cameraModel: null, fileSize: null, isFavorite: false, originalFileName: null, city: null, state: null, country: null, fNumber: null, exposureTime: null, iso: null, focalLength: null, lensModel: null };
-  const desktop = { getAssetDetails: vi.fn().mockResolvedValue(details), setAssetFavorite: vi.fn(), chooseDownloadDestination: vi.fn(), downloadAsset: vi.fn(), downloadArchive: vi.fn(), addAssetsToAlbum: vi.fn(), openExternalUrl: vi.fn() };
+  const desktop = { getAssetDetails: vi.fn().mockResolvedValue(details), setAssetFavorite: vi.fn(), downloadAsset: vi.fn(), downloadArchive: vi.fn(), addAssetsToAlbum: vi.fn(), openExternalUrl: vi.fn() };
   render(MapView, { mapState: createMapController({ getMapMarkers: vi.fn() }), active: true, desktop, albumCatalogue: createTargetAlbumCatalogue({ getAlbums: vi.fn(), createAlbum: vi.fn() }), serverUrl: "" });
   mapHarness.clusterClick?.({ features: [{ properties: { cluster_id: 1, point_count: 300000 }, geometry: { type: "Point", coordinates: [0, 0] } }] });
   await screen.findByText("1 / 3000");
@@ -130,7 +130,7 @@ it("keeps the open viewer and reports a stale snapshot when a revisit refresh fa
   const state = createMapController({ getMapMarkers: vi.fn().mockResolvedValueOnce([{ id: "kept", lat: 52, lon: 13 }]).mockRejectedValueOnce("network") });
   await state.refresh();
   const details = { assetType: "VIDEO", imageWidth: 10, imageHeight: 10, cameraMake: null, cameraModel: null, fileSize: null, isFavorite: false, originalFileName: "kept.mp4", city: null, state: null, country: null, fNumber: null, exposureTime: null, iso: null, focalLength: null, lensModel: null };
-  const desktop = { getAssetDetails: vi.fn().mockResolvedValue(details), setAssetFavorite: vi.fn(), chooseDownloadDestination: vi.fn(), downloadAsset: vi.fn(), downloadArchive: vi.fn(), addAssetsToAlbum: vi.fn(), openExternalUrl: vi.fn() };
+  const desktop = { getAssetDetails: vi.fn().mockResolvedValue(details), setAssetFavorite: vi.fn(), downloadAsset: vi.fn(), downloadArchive: vi.fn(), addAssetsToAlbum: vi.fn(), openExternalUrl: vi.fn() };
   const albumCatalogue = createTargetAlbumCatalogue({ getAlbums: vi.fn(), createAlbum: vi.fn() });
   const view = render(MapView, { mapState: state, active: true, desktop, albumCatalogue, serverUrl: "" });
   mapHarness.handlers.get("moveend")?.();
@@ -148,7 +148,7 @@ it("keeps the open viewer and reports a stale snapshot when a revisit refresh fa
 
 it("keeps visible thumbnail pins during map movement", () => {
   mapHarness.features = [{ properties: { id: "moving" }, geometry: { type: "Point", coordinates: [13, 52] } }];
-  const desktop = { getAssetDetails: vi.fn(), setAssetFavorite: vi.fn(), chooseDownloadDestination: vi.fn(), downloadAsset: vi.fn(), downloadArchive: vi.fn(), addAssetsToAlbum: vi.fn(), openExternalUrl: vi.fn() };
+  const desktop = { getAssetDetails: vi.fn(), setAssetFavorite: vi.fn(), downloadAsset: vi.fn(), downloadArchive: vi.fn(), addAssetsToAlbum: vi.fn(), openExternalUrl: vi.fn() };
   render(MapView, { mapState: createMapController({ getMapMarkers: vi.fn() }), active: true, desktop, albumCatalogue: createTargetAlbumCatalogue({ getAlbums: vi.fn(), createAlbum: vi.fn() }), serverUrl: "" });
   mapHarness.handlers.get("moveend")?.();
   const pin = screen.getByRole("button", { name: "Open asset" });
@@ -164,7 +164,7 @@ it("downloads a Map View asset's original file through the shared actions", asyn
   mapHarness.features = [{ properties: { id: "photo-1" }, geometry: { type: "Point", coordinates: [13, 52] } }];
   const state = createMapController({ getMapMarkers: vi.fn() });
   const details = { assetType: "IMAGE", takenAt: null, imageWidth: 10, imageHeight: 10, cameraMake: null, cameraModel: null, fileSize: null, isFavorite: false, originalFileName: "IMG_0001.jpg", city: null, state: null, country: null, fNumber: null, exposureTime: null, iso: null, focalLength: null, lensModel: null };
-  const desktop = { getAssetDetails: vi.fn().mockResolvedValue(details), setAssetFavorite: vi.fn(), chooseDownloadDestination: vi.fn().mockResolvedValue("C:/Downloads/IMG_0001.jpg"), downloadAsset: vi.fn().mockResolvedValue(undefined), downloadArchive: vi.fn(), addAssetsToAlbum: vi.fn(), openExternalUrl: vi.fn() };
+  const desktop = { getAssetDetails: vi.fn().mockResolvedValue(details), setAssetFavorite: vi.fn(), downloadAsset: vi.fn().mockResolvedValue(true), downloadArchive: vi.fn(), addAssetsToAlbum: vi.fn(), openExternalUrl: vi.fn() };
   const albumCatalogue = createTargetAlbumCatalogue({ getAlbums: vi.fn(), createAlbum: vi.fn() });
   render(MapView, { mapState: state, active: true, desktop, albumCatalogue, serverUrl: "" });
   mapHarness.handlers.get("moveend")?.();
@@ -173,8 +173,7 @@ it("downloads a Map View asset's original file through the shared actions", asyn
   await waitFor(() => expect(download).toBeEnabled());
   await fireEvent.click(download);
 
-  await waitFor(() => expect(desktop.downloadAsset).toHaveBeenCalledWith("photo-1", "C:/Downloads/IMG_0001.jpg"));
-  expect(desktop.chooseDownloadDestination).toHaveBeenCalledWith("IMG_0001.jpg");
+  await waitFor(() => expect(desktop.downloadAsset).toHaveBeenCalledWith("photo-1"));
   expect(await screen.findByRole("status")).toHaveTextContent("Download saved");
   expect(desktop.getAssetDetails).toHaveBeenCalledTimes(1);
   mapHarness.features = [];
@@ -186,7 +185,7 @@ it("closes the Lightbox and reports a selected Tag chip so the page can open its
   const state = createMapController({ getMapMarkers: vi.fn() });
   const rome = { id: "t-rome", name: "Rome", value: "Travel/Italy/Rome", color: "#336699" };
   const details = { assetType: "IMAGE", takenAt: null, imageWidth: 10, imageHeight: 10, cameraMake: null, cameraModel: null, fileSize: null, isFavorite: false, originalFileName: "photo.jpg", city: null, state: null, country: null, fNumber: null, exposureTime: null, iso: null, focalLength: null, lensModel: null, tags: [rome] };
-  const desktop = { getAssetDetails: vi.fn().mockResolvedValue(details), setAssetFavorite: vi.fn(), chooseDownloadDestination: vi.fn(), downloadAsset: vi.fn(), downloadArchive: vi.fn(), addAssetsToAlbum: vi.fn(), openExternalUrl: vi.fn() };
+  const desktop = { getAssetDetails: vi.fn().mockResolvedValue(details), setAssetFavorite: vi.fn(), downloadAsset: vi.fn(), downloadArchive: vi.fn(), addAssetsToAlbum: vi.fn(), openExternalUrl: vi.fn() };
   const albumCatalogue = createTargetAlbumCatalogue({ getAlbums: vi.fn(), createAlbum: vi.fn() });
   const onSelectTag = vi.fn();
   render(MapView, { mapState: state, active: true, desktop, albumCatalogue, serverUrl: "", onSelectTag });
@@ -209,7 +208,7 @@ it("moves an asset to the trash from the Lightbox, removes its marker and closes
   const state = createMapController({ getMapMarkers: vi.fn().mockResolvedValue([{ id: "asset-1", lat: 52, lon: 13 }, { id: "asset-2", lat: 51, lon: 12 }]) });
   await state.refresh();
   const details = { assetType: "IMAGE", imageWidth: 10, imageHeight: 10, cameraMake: null, cameraModel: null, fileSize: null, isFavorite: false, originalFileName: "a.jpg", city: null, state: null, country: null, fNumber: null, exposureTime: null, iso: null, focalLength: null, lensModel: null };
-  const desktop = { getAssetDetails: vi.fn().mockResolvedValue(details), setAssetFavorite: vi.fn(), chooseDownloadDestination: vi.fn(), downloadAsset: vi.fn(), downloadArchive: vi.fn(), addAssetsToAlbum: vi.fn(), openExternalUrl: vi.fn() };
+  const desktop = { getAssetDetails: vi.fn().mockResolvedValue(details), setAssetFavorite: vi.fn(), downloadAsset: vi.fn(), downloadArchive: vi.fn(), addAssetsToAlbum: vi.fn(), openExternalUrl: vi.fn() };
   const trashAssets = vi.fn(async (assetIds: string[]) => ({ movedAssetIds: assetIds }));
   render(MapView, { mapState: state, active: true, desktop, trashAssets, albumCatalogue: createTargetAlbumCatalogue({ getAlbums: vi.fn(), createAlbum: vi.fn() }), serverUrl: "" });
   mapHarness.handlers.get("moveend")?.();
@@ -233,7 +232,7 @@ it("keeps the Lightbox and the marker when Immich does not move the asset", asyn
   const state = createMapController({ getMapMarkers: vi.fn().mockResolvedValue([{ id: "asset-1", lat: 52, lon: 13 }]) });
   await state.refresh();
   const details = { assetType: "IMAGE", imageWidth: 10, imageHeight: 10, cameraMake: null, cameraModel: null, fileSize: null, isFavorite: false, originalFileName: "a.jpg", city: null, state: null, country: null, fNumber: null, exposureTime: null, iso: null, focalLength: null, lensModel: null };
-  const desktop = { getAssetDetails: vi.fn().mockResolvedValue(details), setAssetFavorite: vi.fn(), chooseDownloadDestination: vi.fn(), downloadAsset: vi.fn(), downloadArchive: vi.fn(), addAssetsToAlbum: vi.fn(), openExternalUrl: vi.fn() };
+  const desktop = { getAssetDetails: vi.fn().mockResolvedValue(details), setAssetFavorite: vi.fn(), downloadAsset: vi.fn(), downloadArchive: vi.fn(), addAssetsToAlbum: vi.fn(), openExternalUrl: vi.fn() };
   const trashAssets = vi.fn(async () => ({ movedAssetIds: [] as string[] }));
   render(MapView, { mapState: state, active: true, desktop, trashAssets, albumCatalogue: createTargetAlbumCatalogue({ getAlbums: vi.fn(), createAlbum: vi.fn() }), serverUrl: "" });
   mapHarness.handlers.get("moveend")?.();
@@ -252,7 +251,7 @@ it("offers no Move to Trash in the Map View Lightbox without a trash adapter", a
   const { fireEvent, within } = await import("@testing-library/svelte");
   mapHarness.features = [{ properties: { id: "asset-1" }, geometry: { type: "Point", coordinates: [13, 52] } }];
   const details = { assetType: "IMAGE", imageWidth: 10, imageHeight: 10, cameraMake: null, cameraModel: null, fileSize: null, isFavorite: false, originalFileName: "a.jpg", city: null, state: null, country: null, fNumber: null, exposureTime: null, iso: null, focalLength: null, lensModel: null };
-  const desktop = { getAssetDetails: vi.fn().mockResolvedValue(details), setAssetFavorite: vi.fn(), chooseDownloadDestination: vi.fn(), downloadAsset: vi.fn(), downloadArchive: vi.fn(), addAssetsToAlbum: vi.fn(), openExternalUrl: vi.fn() };
+  const desktop = { getAssetDetails: vi.fn().mockResolvedValue(details), setAssetFavorite: vi.fn(), downloadAsset: vi.fn(), downloadArchive: vi.fn(), addAssetsToAlbum: vi.fn(), openExternalUrl: vi.fn() };
   render(MapView, { mapState: createMapController({ getMapMarkers: vi.fn() }), active: true, desktop, albumCatalogue: createTargetAlbumCatalogue({ getAlbums: vi.fn(), createAlbum: vi.fn() }), serverUrl: "" });
   mapHarness.handlers.get("moveend")?.();
   await fireEvent.click(await screen.findByRole("button", { name: "Open asset" }));
@@ -270,7 +269,7 @@ it("closes the location results when a trashed asset came from them, so the map 
   const state = createMapController({ getMapMarkers: vi.fn().mockResolvedValue([0, 1, 2].map((i) => ({ id: `asset-${i}`, lat: 52, lon: 13 }))) });
   await state.refresh();
   const details = { assetType: "IMAGE", imageWidth: 10, imageHeight: 10, cameraMake: null, cameraModel: null, fileSize: null, isFavorite: false, originalFileName: "a.jpg", city: null, state: null, country: null, fNumber: null, exposureTime: null, iso: null, focalLength: null, lensModel: null };
-  const desktop = { getAssetDetails: vi.fn().mockResolvedValue(details), setAssetFavorite: vi.fn(), chooseDownloadDestination: vi.fn(), downloadAsset: vi.fn(), downloadArchive: vi.fn(), addAssetsToAlbum: vi.fn(), openExternalUrl: vi.fn() };
+  const desktop = { getAssetDetails: vi.fn().mockResolvedValue(details), setAssetFavorite: vi.fn(), downloadAsset: vi.fn(), downloadArchive: vi.fn(), addAssetsToAlbum: vi.fn(), openExternalUrl: vi.fn() };
   const trashAssets = vi.fn(async (assetIds: string[]) => ({ movedAssetIds: assetIds }));
   render(MapView, { mapState: state, active: true, desktop, trashAssets, albumCatalogue: createTargetAlbumCatalogue({ getAlbums: vi.fn(), createAlbum: vi.fn() }), serverUrl: "" });
   mapHarness.clusterClick?.({ features: [{ properties: { cluster_id: 1, point_count: 3 }, geometry: { type: "Point", coordinates: [0, 0] } }] });

@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
-import { confirm, message, open, save } from "@tauri-apps/plugin-dialog";
+import { confirm, message, open } from "@tauri-apps/plugin-dialog";
 import { isPermissionGranted, sendNotification } from "@tauri-apps/plugin-notification";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { relaunch } from "@tauri-apps/plugin-process";
@@ -126,8 +126,7 @@ export interface AssetVisibilityDesktopAdapter {
 export interface AssetDesktopAdapter {
   getAssetDetails(assetId: string): Promise<AssetDetails>;
   setAssetFavorite(assetId: string, isFavorite: boolean): Promise<void>;
-  chooseDownloadDestination(originalFileName: string): Promise<string | null>;
-  downloadAsset(assetId: string, destinationPath: string): Promise<void>;
+  downloadAsset(assetId: string): Promise<boolean>;
   downloadArchive(assetIds: string[]): Promise<void>;
 }
 
@@ -319,8 +318,7 @@ export const tauriDesktopAdapter: DesktopAdapter = {
   setAssetsVisibility: (assetIds, visibility) => invoke<AssetVisibilityResult>("set_assets_visibility", { assetIds, visibility }),
   getAssetDetails: (assetId) => invoke<AssetDetails>("get_asset_details", { assetId }),
   setAssetFavorite: (assetId, isFavorite) => invoke<void>("set_asset_favorite", { assetId, isFavorite }),
-  chooseDownloadDestination: (originalFileName) => save({ defaultPath: originalFileName }),
-  downloadAsset: (assetId, destinationPath) => invoke<void>("download_asset", { assetId, destinationPath }),
+  downloadAsset: (assetId) => invoke<boolean>("download_asset", { assetId }),
   downloadArchive: (assetIds) => invoke<void>("download_archive", { assetIds }),
   getAlbumTimeline: (albumId) => invoke<AlbumTimeline>("get_album_timeline", { albumId }),
   getPlaceTimeline: (city) => invoke<PlaceTimeline>("get_place_timeline", { city }),

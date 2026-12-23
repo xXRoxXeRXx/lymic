@@ -179,12 +179,13 @@ impl<'a, R: Runtime> Synchronization<'a, R> {
     /// Obtains the authenticated Immich session for a run, failing the run durably
     /// when there is no login or the stored server configuration is invalid.
     async fn open_session(&self, source: SyncSource) -> Result<ImmichSession, String> {
+        let generation = ImmichSession::sign_in_generation();
         let credentials = match auth::get_credentials() {
             Ok(Some(credentials)) => credentials,
             Ok(None) => return self.fail_run(source, "Not logged in").await,
             Err(error) => return self.fail_run(source, &error).await,
         };
-        match ImmichSession::from_credentials(credentials) {
+        match ImmichSession::from_credentials_read_at(credentials, generation) {
             Ok(session) => Ok(session),
             Err(error) => {
                 log_to_ui_error(

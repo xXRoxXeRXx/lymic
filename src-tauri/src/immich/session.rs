@@ -3,7 +3,7 @@ use super::ImmichClient;
 use crate::auth::AuthConfig;
 use std::future::Future;
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 /// The client built for one set of stored credentials, reused while they are unchanged.
 struct CachedSession {
@@ -12,9 +12,30 @@ struct CachedSession {
     account_id: String,
 }
 
-fn session_cache() -> &'static Mutex<Option<CachedSession>> {
-    static CACHE: OnceLock<Mutex<Option<CachedSession>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(None))
+/// The cached client together with the sign-in generation it belongs to. Both change under one
+/// lock, so credentials read before a sign-out can never be cached after it.
+#[derive(Default)]
+struct SessionCache {
+    generation: u64,
+    cached: Option<CachedSession>,
+}
+
+impl SessionCache {
+    fn store(&mut self, generation: u64, session: CachedSession) {
+        if generation == self.generation {
+            self.cached = Some(session);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.generation += 1;
+        self.cached = None;
+    }
+}
+
+fn session_cache() -> MutexGuard<'static, SessionCache> {
+    static CACHE: LazyLock<Mutex<SessionCache>> = LazyLock::new(Mutex::default);
+    CACHE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// An authenticated Immich session obtained from the stored credentials.
@@ -25,6 +46,7 @@ pub(crate) struct ImmichSession {
     client: Arc<ImmichClient>,
     credentials: AuthConfig,
     account_id: String,
+    generation: u64,
 }
 
 impl ImmichSession {
@@ -42,28 +64,60 @@ impl ImmichSession {
         Self::from_stored_credentials()?.run(operation).await
     }
 
-    /// Opens a session for credentials the caller already holds.
+    /// The current sign-in generation. Take it before reading the credentials that are then
+    /// passed to [`ImmichSession::from_credentials_read_at`].
+    pub(crate) fn sign_in_generation() -> u64 {
+        session_cache().generation
+    }
+
+    /// Opens a session for credentials the caller read itself, after taking `generation`.
+    pub(crate) fn from_credentials_read_at(
+        credentials: AuthConfig,
+        generation: u64,
+    ) -> Result<Self, String> {
+        Self::open(Some(credentials), generation)
+    }
+
+    #[cfg(test)]
     pub(crate) fn from_credentials(credentials: AuthConfig) -> Result<Self, String> {
-        Self::open(Some(credentials))
+        Self::open(Some(credentials), Self::sign_in_generation())
+    }
+
+    /// Ends the sign-in generation after the stored credentials changed: forgets the cached
+    /// client and makes every session already open report that it is no longer current.
+    pub(crate) fn end_generation() {
+        session_cache().clear();
+    }
+
+    /// Whether nobody signed out or in since this session's credentials were read.
+    pub(crate) fn is_current(&self) -> bool {
+        self.generation == Self::sign_in_generation()
+    }
+
+    /// This session as it looks after a sign-out, without ending the generation other tests share.
+    #[cfg(test)]
+    pub(crate) fn signed_out(mut self) -> Self {
+        self.generation = u64::MAX;
+        self
     }
 
     fn from_credentials_source(
         source: impl FnOnce() -> Result<Option<AuthConfig>, String>,
     ) -> Result<Self, String> {
-        Self::open(source()?)
+        let generation = Self::sign_in_generation();
+        Self::open(source()?, generation)
     }
 
-    fn open(credentials: Option<AuthConfig>) -> Result<Self, String> {
+    fn open(credentials: Option<AuthConfig>, generation: u64) -> Result<Self, String> {
         let credentials = credentials.ok_or_else(|| "Not authenticated".to_string())?;
-        if let Ok(cache) = session_cache().lock() {
-            if let Some(cached) = cache.as_ref() {
-                if cached.credentials == credentials {
-                    return Ok(Self {
-                        client: cached.client.clone(),
-                        credentials,
-                        account_id: cached.account_id.clone(),
-                    });
-                }
+        if let Some(cached) = session_cache().cached.as_ref() {
+            if cached.credentials == credentials {
+                return Ok(Self {
+                    client: cached.client.clone(),
+                    credentials,
+                    account_id: cached.account_id.clone(),
+                    generation,
+                });
             }
         }
         let account_id = credentials.account_id();
@@ -71,17 +125,19 @@ impl ImmichSession {
             ImmichClient::from_credentials(&credentials)
                 .map_err(|error| credentials.redact(&error))?,
         );
-        if let Ok(mut cache) = session_cache().lock() {
-            *cache = Some(CachedSession {
+        session_cache().store(
+            generation,
+            CachedSession {
                 credentials: credentials.clone(),
                 client: client.clone(),
                 account_id: account_id.clone(),
-            });
-        }
+            },
+        );
         Ok(Self {
             client,
             credentials,
             account_id,
+            generation,
         })
     }
 
@@ -135,7 +191,7 @@ mod tests {
 
     #[test]
     fn reports_not_authenticated_when_no_credentials_are_stored() {
-        let error = ImmichSession::open(None).err().unwrap();
+        let error = ImmichSession::open(None, 0).err().unwrap();
         assert_eq!(error, "Not authenticated");
     }
 
@@ -161,7 +217,7 @@ mod tests {
             stream.write_all(response.as_bytes()).await.unwrap();
         });
 
-        let session = ImmichSession::open(Some(config.clone())).unwrap();
+        let session = ImmichSession::from_credentials(config.clone()).unwrap();
         let error = session
             .run(|client| async move { client.get_albums().await })
             .await
@@ -173,7 +229,7 @@ mod tests {
     #[tokio::test]
     async fn redacts_credentials_an_operation_echoes_into_its_error() {
         let config = AuthConfig::test_fixture("http://127.0.0.1:1");
-        let session = ImmichSession::open(Some(config.clone())).unwrap();
+        let session = ImmichSession::from_credentials(config.clone()).unwrap();
         let echoed = format!(
             "boom {} {} {} {}",
             config.server_url,
@@ -189,6 +245,47 @@ mod tests {
 
         assert!(error.contains("[redacted]"), "{error}");
         config.assert_credential_free(&error);
+    }
+
+    fn cached_session() -> CachedSession {
+        let credentials = AuthConfig::test_fixture("http://127.0.0.1:2");
+        CachedSession {
+            client: Arc::new(ImmichClient::from_credentials(&credentials).unwrap()),
+            account_id: credentials.account_id(),
+            credentials,
+        }
+    }
+
+    // These use their own cache, because ending the shared generation would disturb other tests.
+    #[test]
+    fn clearing_the_cache_drops_the_cached_client() {
+        let mut cache = SessionCache::default();
+        cache.store(cache.generation, cached_session());
+        assert!(cache.cached.is_some());
+
+        cache.clear();
+
+        assert!(cache.cached.is_none());
+    }
+
+    #[test]
+    fn credentials_read_before_a_sign_out_are_not_cached_after_it() {
+        let mut cache = SessionCache::default();
+        let generation = cache.generation;
+
+        cache.clear();
+        cache.store(generation, cached_session());
+
+        assert!(cache.cached.is_none());
+    }
+
+    #[test]
+    fn a_session_is_current_until_the_generation_ends() {
+        let session =
+            ImmichSession::from_credentials(AuthConfig::test_fixture("http://127.0.0.1:1"))
+                .unwrap();
+        assert!(session.is_current());
+        assert!(!session.signed_out().is_current());
     }
 
     #[test]
@@ -208,11 +305,11 @@ mod tests {
     #[test]
     fn account_identity_is_stable_per_account_and_differs_between_accounts() {
         let config = AuthConfig::test_fixture("http://127.0.0.1:1");
-        let first = ImmichSession::open(Some(config.clone())).unwrap();
-        let second = ImmichSession::open(Some(config.clone())).unwrap();
+        let first = ImmichSession::from_credentials(config.clone()).unwrap();
+        let second = ImmichSession::from_credentials(config.clone()).unwrap();
         let mut other_config = config;
         other_config.api_key = "another-api-key".to_string();
-        let other = ImmichSession::open(Some(other_config)).unwrap();
+        let other = ImmichSession::from_credentials(other_config).unwrap();
 
         assert_eq!(first.account_id(), second.account_id());
         assert_ne!(first.account_id(), other.account_id());
@@ -224,7 +321,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         drop(listener);
         let config = AuthConfig::test_fixture(&format!("http://{address}"));
-        let session = ImmichSession::open(Some(config.clone())).unwrap();
+        let session = ImmichSession::from_credentials(config.clone()).unwrap();
 
         let raw = ImmichClient::new(
             config.server_url.clone(),
@@ -271,7 +368,7 @@ mod tests {
         let config = AuthConfig::test_fixture(&format!("http://{address}"));
         let destination =
             std::env::temp_dir().join(format!("lymic-session-{}.zip", Uuid::new_v4()));
-        let session = ImmichSession::open(Some(config.clone())).unwrap();
+        let session = ImmichSession::from_credentials(config.clone()).unwrap();
         let prepare = |client: Arc<ImmichClient>| async move {
             client
                 .prepare_archive_download(&["asset-1".to_string()])
@@ -296,7 +393,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         drop(listener);
         let config = AuthConfig::test_fixture(&format!("HTTP://LocalHost:{port} "));
-        let session = ImmichSession::open(Some(config)).unwrap();
+        let session = ImmichSession::from_credentials(config).unwrap();
 
         let error = session
             .run(|client| async move { client.get_albums().await })
@@ -314,7 +411,7 @@ mod tests {
         drop(listener);
         let config = AuthConfig::test_fixture(&format!("http://{address}"));
 
-        let session = ImmichSession::open(Some(config.clone())).unwrap();
+        let session = ImmichSession::from_credentials(config.clone()).unwrap();
         let error = session
             .run(|client| async move { client.get_albums().await })
             .await
@@ -326,10 +423,12 @@ mod tests {
     #[test]
     fn local_http_is_only_accepted_after_the_persisted_opt_in() {
         let mut config = AuthConfig::test_fixture("http://localhost");
-        assert!(ImmichSession::open(Some(config.clone())).is_ok());
+        assert!(ImmichSession::from_credentials(config.clone()).is_ok());
 
         config.allow_local_http = false;
-        let error = ImmichSession::open(Some(config.clone())).err().unwrap();
+        let error = ImmichSession::from_credentials(config.clone())
+            .err()
+            .unwrap();
         config.assert_credential_free(&error);
     }
 
@@ -339,8 +438,8 @@ mod tests {
         let mut changed_config = first_config.clone();
         changed_config.api_key = "rotated-api-key".to_string();
 
-        let first = ImmichSession::open(Some(first_config.clone())).unwrap();
-        let changed = ImmichSession::open(Some(changed_config.clone())).unwrap();
+        let first = ImmichSession::from_credentials(first_config.clone()).unwrap();
+        let changed = ImmichSession::from_credentials(changed_config.clone()).unwrap();
 
         assert!(!Arc::ptr_eq(&first.client(), &changed.client()));
         assert_eq!(changed.credentials(), &changed_config);
@@ -351,7 +450,9 @@ mod tests {
     fn invalid_stored_credentials_fail_without_leaking_them() {
         let mut config = AuthConfig::test_fixture("http://127.0.0.1:1");
         config.cloudflare_client_secret = None;
-        let error = ImmichSession::open(Some(config.clone())).err().unwrap();
+        let error = ImmichSession::from_credentials(config.clone())
+            .err()
+            .unwrap();
         assert!(!error.contains(&config.api_key));
     }
 }

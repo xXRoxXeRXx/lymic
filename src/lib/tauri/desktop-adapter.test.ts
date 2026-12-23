@@ -1,11 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
-const { invoke, confirm, message, open, save, getVersion, check, relaunch, listen, isPermissionGranted, sendNotification, openUrl } = vi.hoisted(() => ({
+const { invoke, confirm, message, open, getVersion, check, relaunch, listen, isPermissionGranted, sendNotification, openUrl } = vi.hoisted(() => ({
   invoke: vi.fn(),
   confirm: vi.fn(),
   message: vi.fn(),
   open: vi.fn(),
-  save: vi.fn(),
   getVersion: vi.fn(),
   check: vi.fn(),
   relaunch: vi.fn(),
@@ -18,7 +17,7 @@ const { invoke, confirm, message, open, save, getVersion, check, relaunch, liste
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/app", () => ({ getVersion }));
 vi.mock("@tauri-apps/api/event", () => ({ listen }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm, message, open, save }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm, message, open }));
 vi.mock("@tauri-apps/plugin-notification", () => ({ isPermissionGranted, sendNotification }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl }));
 vi.mock("@tauri-apps/plugin-process", () => ({ relaunch }));
@@ -114,8 +113,7 @@ describe("tauriDesktopAdapter", () => {
     await assetVisibilityAdapter.setAssetsVisibility(["archived-1", "archived-2"], "timeline");
     await tauriDesktopAdapter.getAssetDetails("asset-1");
     await tauriDesktopAdapter.setAssetFavorite("asset-1", true);
-    await tauriDesktopAdapter.chooseDownloadDestination("IMG_0001.CR3");
-    await tauriDesktopAdapter.downloadAsset("asset-1", "C:/Downloads/IMG_0001.CR3");
+    await tauriDesktopAdapter.downloadAsset("asset-1");
     await tauriDesktopAdapter.downloadArchive(["asset-1", "asset-2"]);
     await albumTimelineAdapter.getAlbumTimeline("album-1");
     await placeTimelineAdapter.getPlaceTimeline("Paris");
@@ -186,7 +184,7 @@ describe("tauriDesktopAdapter", () => {
       ["set_assets_visibility", { assetIds: ["archived-1", "archived-2"], visibility: "timeline" }],
       ["get_asset_details", { assetId: "asset-1" }],
       ["set_asset_favorite", { assetId: "asset-1", isFavorite: true }],
-      ["download_asset", { assetId: "asset-1", destinationPath: "C:/Downloads/IMG_0001.CR3" }],
+      ["download_asset", { assetId: "asset-1" }],
       ["download_archive", { assetIds: ["asset-1", "asset-2"] }],
       ["get_album_timeline", { albumId: "album-1" }],
       ["get_place_timeline", { city: "Paris" }],
@@ -205,7 +203,6 @@ describe("tauriDesktopAdapter", () => {
     ]);
     expect(confirm).toHaveBeenCalledWith("Log out?", { title: "Log out", kind: "warning" });
     expect(open).toHaveBeenCalledWith({ directory: true, multiple: false, title: "Select folder" });
-    expect(save).toHaveBeenCalledWith({ defaultPath: "IMG_0001.CR3" });
     expect(getVersion).toHaveBeenCalledOnce();
     expect(check).toHaveBeenCalledOnce();
     expect(downloadAndInstall).toHaveBeenCalledOnce();

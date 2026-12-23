@@ -15,14 +15,12 @@ function deferred<T>() {
 
 function createActions(options: {
   getAssetDetails?: (assetId: string) => Promise<AssetDetails | null>;
-  chooseDownloadDestination?: (name: string) => Promise<string | null>;
-  downloadAsset?: (assetId: string, destination: string) => Promise<void>;
+  downloadAsset?: (assetId: string) => Promise<boolean>;
   downloadArchive?: (assetIds: string[]) => Promise<void>;
 } = {}) {
   return createRemoteAssetActions({
     getAssetDetails: options.getAssetDetails ?? (async (id) => details(id)),
-    chooseDownloadDestination: options.chooseDownloadDestination ?? (async (name) => `/downloads/${name}`),
-    downloadAsset: options.downloadAsset ?? (async () => {}),
+    downloadAsset: options.downloadAsset ?? (async () => true),
     downloadArchive: options.downloadArchive ?? (async () => {}),
   });
 }
@@ -179,119 +177,51 @@ describe("Remote Asset favorite status", () => {
 });
 
 describe("Remote Asset Download", () => {
-  it("saves one asset's original file to the chosen destination", async () => {
-    const chooseDownloadDestination = vi.fn(async (name: string) => `/downloads/${name}`);
-    const downloadAsset = vi.fn(async () => {});
+  it("saves one asset's original file", async () => {
+    const downloadAsset = vi.fn(async () => true);
     const downloadArchive = vi.fn(async () => {});
-    const actions = createActions({ chooseDownloadDestination, downloadAsset, downloadArchive });
+    const actions = createActions({ downloadAsset, downloadArchive });
 
     await expect(actions.download(["a"])).resolves.toBe("saved");
 
-    expect(chooseDownloadDestination).toHaveBeenCalledWith("a.jpg");
-    expect(downloadAsset).toHaveBeenCalledWith("a", "/downloads/a.jpg");
+    expect(downloadAsset).toHaveBeenCalledWith("a");
     expect(downloadArchive).not.toHaveBeenCalled();
   });
 
-  it("uses cached details instead of requesting them again", async () => {
-    const getAssetDetails = vi.fn(async (id: string) => details(id));
-    const actions = createActions({ getAssetDetails });
-    await actions.loadDetails("a");
-
-    await actions.download(["a"]);
-
-    expect(getAssetDetails).toHaveBeenCalledTimes(1);
-  });
-
-  it("downloads several assets as one archive without choosing a destination itself", async () => {
-    const chooseDownloadDestination = vi.fn(async () => "/unused");
-    const downloadAsset = vi.fn(async () => {});
+  it("downloads several assets as one archive", async () => {
+    const downloadAsset = vi.fn(async () => true);
     const downloadArchive = vi.fn(async () => {});
-    const actions = createActions({ chooseDownloadDestination, downloadAsset, downloadArchive });
+    const actions = createActions({ downloadAsset, downloadArchive });
 
     await expect(actions.download(["a", "b"])).resolves.toBe("saved");
 
     expect(downloadArchive).toHaveBeenCalledWith(["a", "b"]);
-    expect(chooseDownloadDestination).not.toHaveBeenCalled();
     expect(downloadAsset).not.toHaveBeenCalled();
   });
 
-  it("reports a cancelled destination choice without downloading", async () => {
-    const downloadAsset = vi.fn(async () => {});
-    const actions = createActions({ chooseDownloadDestination: async () => null, downloadAsset });
+  it("reports a cancelled destination choice", async () => {
+    const actions = createActions({ downloadAsset: async () => false });
 
     await expect(actions.download(["a"])).resolves.toBe("cancelled");
-    expect(downloadAsset).not.toHaveBeenCalled();
   });
 
-  it("fails when the original file name is unavailable", async () => {
-    const chooseDownloadDestination = vi.fn(async () => "/unused");
-    for (const missing of [null, details("a", { originalFileName: "" })]) {
-      const actions = createActions({ getAssetDetails: async () => missing, chooseDownloadDestination });
-      await expect(actions.download(["a"])).rejects.toThrow("Original file name is unavailable");
-    }
-    expect(chooseDownloadDestination).not.toHaveBeenCalled();
-  });
-
-  it("propagates details, single-asset and archive failures", async () => {
-    await expect(createActions({ getAssetDetails: async () => { throw new Error("details"); } }).download(["a"]))
-      .rejects.toThrow("details");
+  it("propagates single-asset and archive failures", async () => {
     await expect(createActions({ downloadAsset: async () => { throw new Error("save"); } }).download(["a"]))
       .rejects.toThrow("save");
     await expect(createActions({ downloadArchive: async () => { throw new Error("zip"); } }).download(["a", "b"]))
       .rejects.toThrow("zip");
   });
 
-  it("retries details that were invalidated mid-request instead of failing the Download", async () => {
-    const first = deferred<AssetDetails | null>();
-    const getAssetDetails = vi.fn<(id: string) => Promise<AssetDetails | null>>()
-      .mockReturnValueOnce(first.promise)
-      .mockResolvedValueOnce(details("a"));
-    const downloadAsset = vi.fn(async () => {});
-    const actions = createActions({ getAssetDetails, downloadAsset });
-
-    const downloading = actions.download(["a"]);
-    actions.invalidate();
-    first.reject(new Error("superseded"));
-
-    await expect(downloading).resolves.toBe("saved");
-    expect(downloadAsset).toHaveBeenCalledWith("a", "/downloads/a.jpg");
-  });
-
-  it("keeps retrying details while they are repeatedly invalidated mid-request", async () => {
-    const first = deferred<AssetDetails | null>();
-    const second = deferred<AssetDetails | null>();
-    const getAssetDetails = vi.fn<(id: string) => Promise<AssetDetails | null>>()
-      .mockReturnValueOnce(first.promise)
-      .mockReturnValueOnce(second.promise)
-      .mockResolvedValueOnce(details("a"));
-    const downloadAsset = vi.fn(async () => {});
-    const actions = createActions({ getAssetDetails, downloadAsset });
-
-    const downloading = actions.download(["a"]);
-    actions.invalidate();
-    first.reject(new Error("superseded"));
-    await vi.waitFor(() => expect(getAssetDetails).toHaveBeenCalledTimes(2));
-    actions.invalidate();
-    second.reject(new Error("superseded again"));
-
-    await expect(downloading).resolves.toBe("saved");
-    expect(downloadAsset).toHaveBeenCalledWith("a", "/downloads/a.jpg");
-  });
-
-  it("stops with a stale result when the caller's context ends mid-download", async () => {
-    const details$ = deferred<AssetDetails | null>();
-    const downloadAsset = vi.fn(async () => {});
-    const chooseDownloadDestination = vi.fn(async () => "/downloads/a.jpg");
-    const actions = createActions({ getAssetDetails: () => details$.promise, downloadAsset, chooseDownloadDestination });
+  it("reports a stale result when the caller's context ends during a single-asset download", async () => {
+    const saving = deferred<boolean>();
+    const actions = createActions({ downloadAsset: () => saving.promise });
     let current = true;
 
     const downloading = actions.download(["a"], () => current);
     current = false;
-    details$.resolve(details("a"));
+    saving.resolve(true);
 
     await expect(downloading).resolves.toBe("stale");
-    expect(chooseDownloadDestination).not.toHaveBeenCalled();
-    expect(downloadAsset).not.toHaveBeenCalled();
   });
 
   it("does not report an archive as saved when the caller's context ended during it", async () => {

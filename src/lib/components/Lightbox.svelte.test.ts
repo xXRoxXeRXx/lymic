@@ -18,7 +18,7 @@ function lightboxProps(assetActions: ReturnType<typeof createRemoteAssetActions>
 
 function assetActions() {
   return createRemoteAssetActions({
-    getAssetDetails: vi.fn().mockResolvedValue(null), chooseDownloadDestination: vi.fn(),
+    getAssetDetails: vi.fn().mockResolvedValue(null),
     downloadAsset: vi.fn(), downloadArchive: vi.fn(),
   });
 }
@@ -49,27 +49,9 @@ it("waits for navigation into another page of a collection", async () => {
   expect(await screen.findByLabelText("Video preview")).toHaveAttribute("src", "lymic-asset://video/map-video");
 });
 
-it("does not save a Download whose Lightbox was closed while the destination dialog was open", async () => {
-  let chooseDestination!: (path: string | null) => void;
-  const chooseDownloadDestination = vi.fn(() => new Promise<string | null>((resolve) => { chooseDestination = resolve; }));
-  const downloadAsset = vi.fn(async () => {});
-  const actions = createRemoteAssetActions({ getAssetDetails: vi.fn().mockResolvedValue(photoDetails), chooseDownloadDestination, downloadAsset, downloadArchive: vi.fn() });
-  const { unmount } = render(Lightbox, lightboxProps(actions));
-  const download = await screen.findByRole("button", { name: "Download original" });
-  await waitFor(() => expect(download).toBeEnabled());
-  await fireEvent.click(download);
-  await waitFor(() => expect(chooseDownloadDestination).toHaveBeenCalledWith("IMG_0001.jpg"));
-
-  unmount();
-  chooseDestination("C:/Downloads/IMG_0001.jpg");
-  await new Promise((resolve) => setTimeout(resolve));
-
-  expect(downloadAsset).not.toHaveBeenCalled();
-});
-
 it("reports a failed Download and keeps the asset open", async () => {
   const actions = createRemoteAssetActions({
-    getAssetDetails: vi.fn().mockResolvedValue(photoDetails), chooseDownloadDestination: vi.fn().mockResolvedValue("C:/Downloads/IMG_0001.jpg"),
+    getAssetDetails: vi.fn().mockResolvedValue(photoDetails),
     downloadAsset: vi.fn().mockRejectedValue(new Error("disk full")), downloadArchive: vi.fn(),
   });
   render(Lightbox, lightboxProps(actions));
@@ -85,7 +67,7 @@ it("loads details again after the shared details are invalidated, ignoring the r
   const getAssetDetails = vi.fn<(id: string) => Promise<AssetDetails | null>>()
     .mockReturnValueOnce(new Promise((resolve) => { resolveFirst = resolve; }))
     .mockResolvedValueOnce({ ...photoDetails, originalFileName: "fresh.jpg" });
-  const actions = createRemoteAssetActions({ getAssetDetails, chooseDownloadDestination: vi.fn().mockResolvedValue(null), downloadAsset: vi.fn(), downloadArchive: vi.fn() });
+  const actions = createRemoteAssetActions({ getAssetDetails, downloadAsset: vi.fn(), downloadArchive: vi.fn() });
   render(Lightbox, lightboxProps(actions));
   await waitFor(() => expect(getAssetDetails).toHaveBeenCalledTimes(1));
 
@@ -101,7 +83,7 @@ it("loads details again after the shared details are invalidated, ignoring the r
 it("closes the Lightbox before it reports the selected Tag chip, and offers no chips without Tags", async () => {
   const calls: string[] = [];
   const rome = { id: "t-rome", name: "Rome", value: "Travel/Italy/Rome", color: null };
-  const withTags = createRemoteAssetActions({ getAssetDetails: vi.fn().mockResolvedValue({ ...photoDetails, tags: [rome] }), chooseDownloadDestination: vi.fn(), downloadAsset: vi.fn(), downloadArchive: vi.fn() });
+  const withTags = createRemoteAssetActions({ getAssetDetails: vi.fn().mockResolvedValue({ ...photoDetails, tags: [rome] }), downloadAsset: vi.fn(), downloadArchive: vi.fn() });
   const view = render(Lightbox, { ...lightboxProps(withTags), onClose: () => calls.push("close"), onSelectTag: (tag: unknown) => calls.push(`select:${(tag as { id: string }).id}`) });
   await fireEvent.click(screen.getByRole("button", { name: "Info" }));
 
@@ -110,7 +92,7 @@ it("closes the Lightbox before it reports the selected Tag chip, and offers no c
   expect(calls).toEqual(["close", "select:t-rome"]);
   view.unmount();
 
-  const withoutTags = createRemoteAssetActions({ getAssetDetails: vi.fn().mockResolvedValue(photoDetails), chooseDownloadDestination: vi.fn(), downloadAsset: vi.fn(), downloadArchive: vi.fn() });
+  const withoutTags = createRemoteAssetActions({ getAssetDetails: vi.fn().mockResolvedValue(photoDetails), downloadAsset: vi.fn(), downloadArchive: vi.fn() });
   render(Lightbox, { ...lightboxProps(withoutTags), onSelectTag: vi.fn() });
   await fireEvent.click(screen.getByRole("button", { name: "Info" }));
   await screen.findByText("IMG_0001.jpg");
@@ -121,11 +103,10 @@ const moveToTrash = () => screen.getByRole("button", { name: "Move to Trash" });
 const trashOutcome = { movedAssetIds: [], failedAssetIds: [], failure: null };
 
 it("keeps Move to Trash disabled while a Download runs", async () => {
-  let chooseDestination!: (path: string | null) => void;
+  let finishDownload!: (saved: boolean) => void;
   const actions = createRemoteAssetActions({
     getAssetDetails: vi.fn().mockResolvedValue(photoDetails),
-    chooseDownloadDestination: vi.fn(() => new Promise<string | null>((resolve) => { chooseDestination = resolve; })),
-    downloadAsset: vi.fn(async () => {}), downloadArchive: vi.fn(),
+    downloadAsset: vi.fn(() => new Promise<boolean>((resolve) => { finishDownload = resolve; })), downloadArchive: vi.fn(),
   });
   render(Lightbox, { ...lightboxProps(actions), onTrash: vi.fn(async () => trashOutcome) });
   expect(moveToTrash()).toBeEnabled();
@@ -135,7 +116,7 @@ it("keeps Move to Trash disabled while a Download runs", async () => {
   await fireEvent.click(download);
 
   await waitFor(() => expect(moveToTrash()).toBeDisabled());
-  chooseDestination(null);
+  finishDownload(false);
   await waitFor(() => expect(moveToTrash()).toBeEnabled());
 });
 
@@ -175,7 +156,7 @@ it("ignores a Tag chip while a Move to Trash runs", async () => {
   const onClose = vi.fn();
   const onSelectTag = vi.fn();
   const rome = { id: "t-rome", name: "Rome", value: "Travel/Italy/Rome", color: null };
-  const actions = createRemoteAssetActions({ getAssetDetails: vi.fn().mockResolvedValue({ ...photoDetails, tags: [rome] }), chooseDownloadDestination: vi.fn(), downloadAsset: vi.fn(), downloadArchive: vi.fn() });
+  const actions = createRemoteAssetActions({ getAssetDetails: vi.fn().mockResolvedValue({ ...photoDetails, tags: [rome] }), downloadAsset: vi.fn(), downloadArchive: vi.fn() });
   render(Lightbox, { ...lightboxProps(actions), onClose, onSelectTag, onTrash });
   await fireEvent.click(screen.getByRole("button", { name: "Info" }));
   const chip = await screen.findByRole("button", { name: "Show photos tagged Travel/Italy/Rome" });

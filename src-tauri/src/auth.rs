@@ -2,7 +2,7 @@ use keyring::Entry;
 use serde::{Deserialize, Serialize};
 use std::{
     fmt,
-    sync::{Mutex, OnceLock},
+    sync::{LazyLock, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -10,9 +10,11 @@ const CREDENTIAL_CACHE_TTL: Duration = Duration::from_secs(2);
 
 type CachedCredentials = Option<(Instant, Option<AuthConfig>)>;
 
-fn credential_cache() -> &'static Mutex<CachedCredentials> {
-    static CACHE: OnceLock<Mutex<CachedCredentials>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(None))
+/// Locks the credential cache. Hold the guard across the keyring access it belongs to, so a read
+/// that started before a sign-out cannot put the deleted credentials back afterwards.
+fn credential_cache() -> MutexGuard<'static, CachedCredentials> {
+    static CACHE: LazyLock<Mutex<CachedCredentials>> = LazyLock::new(Mutex::default);
+    CACHE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,10 +120,9 @@ pub fn store_credentials(
         cloudflare_client_secret,
     };
     let json = serde_json::to_string(&config).map_err(|e| e.to_string())?;
+    let mut cache = credential_cache();
     entry.set_password(&json).map_err(|e| e.to_string())?;
-    if let Ok(mut cache) = credential_cache().lock() {
-        *cache = Some((Instant::now(), Some(config)));
-    }
+    *cache = Some((Instant::now(), Some(config)));
     Ok(())
 }
 
@@ -230,11 +231,10 @@ fn parse_stored_credentials(json: &str) -> Result<AuthConfig, String> {
 }
 
 pub fn get_credentials() -> Result<Option<AuthConfig>, String> {
-    if let Ok(cache) = credential_cache().lock() {
-        if let Some((cached_at, ref config)) = *cache {
-            if cached_at.elapsed() < CREDENTIAL_CACHE_TTL {
-                return Ok(config.clone());
-            }
+    let mut cache = credential_cache();
+    if let Some((cached_at, ref config)) = *cache {
+        if cached_at.elapsed() < CREDENTIAL_CACHE_TTL {
+            return Ok(config.clone());
         }
     }
     let entry = Entry::new(SERVICE_NAME, ACCOUNT_NAME).map_err(|e| e.to_string())?;
@@ -243,23 +243,18 @@ pub fn get_credentials() -> Result<Option<AuthConfig>, String> {
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(e) => Err(e.to_string()),
     }?;
-    if let Ok(mut cache) = credential_cache().lock() {
-        *cache = Some((Instant::now(), loaded.clone()));
-    }
+    *cache = Some((Instant::now(), loaded.clone()));
     Ok(loaded)
 }
 
 pub fn delete_credentials() -> Result<(), String> {
-    if let Ok(mut cache) = credential_cache().lock() {
-        *cache = None;
-    }
+    let mut cache = credential_cache();
+    *cache = None;
     let entry = Entry::new(SERVICE_NAME, ACCOUNT_NAME).map_err(|e| e.to_string())?;
     // NoEntry is the desired end-state; treat it as success.
     match entry.delete_password() {
         Ok(()) | Err(keyring::Error::NoEntry) => {
-            if let Ok(mut cache) = credential_cache().lock() {
-                *cache = Some((Instant::now(), None));
-            }
+            *cache = Some((Instant::now(), None));
             Ok(())
         }
         Err(e) => Err(e.to_string()),

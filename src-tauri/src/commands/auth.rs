@@ -81,6 +81,7 @@ pub(crate) async fn login(
             submitted.cloudflare_client_id.clone(),
             submitted.cloudflare_client_secret.clone(),
         )?;
+        ImmichSession::end_generation();
         if let Ok(cache_dir) = profile_cache_dir(&app) {
             profile_cache::clear_profile_cache(&cache_dir);
         }
@@ -129,6 +130,9 @@ pub(crate) async fn logout(
     // The Virtual Library is cleaned up first and never blocks signing out (#283).
     crate::commands::virtual_library::clean_up_for_logout(&app, pool.inner()).await;
     let result = auth::delete_credentials();
+    // Before the caches are cleared, so work still running for this account cannot refill them.
+    // Also when the keyring failed: the next session is then simply rebuilt.
+    ImmichSession::end_generation();
     if result.is_ok() {
         if let Ok(cache_dir) = profile_cache_dir(&app) {
             profile_cache::clear_profile_cache(&cache_dir);
@@ -181,6 +185,7 @@ pub(crate) async fn get_server_url() -> Result<String, String> {
 pub(crate) async fn get_current_user(app: tauri::AppHandle) -> Result<CurrentUser, String> {
     let cache_dir = profile_cache_dir(&app)?;
 
+    let generation = ImmichSession::sign_in_generation();
     let credentials = match auth::get_credentials() {
         Ok(Some(creds)) => creds,
         Ok(None) => return Err("Not logged in".to_string()),
@@ -188,7 +193,7 @@ pub(crate) async fn get_current_user(app: tauri::AppHandle) -> Result<CurrentUse
     };
     let account_id = credentials.account_id();
 
-    let session = match ImmichSession::from_credentials(credentials) {
+    let session = match ImmichSession::from_credentials_read_at(credentials, generation) {
         Ok(session) => session,
         Err(err) => {
             eprintln!("Failed to initialize Immich client: {err}");

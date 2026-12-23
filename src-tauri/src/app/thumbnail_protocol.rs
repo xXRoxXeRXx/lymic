@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, PoisonError, RwLock,
     },
     time::SystemTime,
 };
@@ -103,7 +103,13 @@ impl Drop for PriorityPermit {
     }
 }
 
+/// Writers share it, clearing takes it alone: no write can overlap a clear and leave files behind.
+static CACHE_ACCESS: RwLock<()> = RwLock::new(());
+
+/// Deletes every cached thumbnail. Call it after `ImmichSession::end_generation`, so that
+/// requests still running for the signed-out account no longer write.
 pub(crate) fn clear_thumbnail_cache(app: &tauri::AppHandle) {
+    let _alone = CACHE_ACCESS.write().unwrap_or_else(PoisonError::into_inner);
     if let Ok(root) = app.path().app_cache_dir() {
         let dir = root.join("thumbnail_cache");
         if dir.exists() {
@@ -199,7 +205,14 @@ async fn serve(
             let _ = tokio::task::spawn_blocking({
                 let bytes = bytes.clone();
                 move || {
-                    write_cached_with_eviction(&cache_dir, kind, &cache_id, &bytes, should_evict)
+                    write_cached_while(
+                        || session.is_current(),
+                        &cache_dir,
+                        kind,
+                        &cache_id,
+                        &bytes,
+                        should_evict,
+                    )
                 }
             })
             .await;
@@ -293,6 +306,21 @@ fn write_cached(
 ) -> Result<(), String> {
     write_cached_with_eviction(cache_dir, kind, id, bytes, true)
 }
+/// Writes a thumbnail unless its account signed out meanwhile.
+fn write_cached_while(
+    is_signed_in: impl FnOnce() -> bool,
+    cache_dir: &Path,
+    kind: ThumbnailKind,
+    id: &str,
+    bytes: &[u8],
+    run_eviction: bool,
+) -> Result<(), String> {
+    let _shared = CACHE_ACCESS.read().unwrap_or_else(PoisonError::into_inner);
+    if !is_signed_in() {
+        return Ok(());
+    }
+    write_cached_with_eviction(cache_dir, kind, id, bytes, run_eviction)
+}
 fn write_cached_with_eviction(
     cache_dir: &Path,
     kind: ThumbnailKind,
@@ -342,6 +370,8 @@ fn evict_to_limit(cache_dir: &Path, limit_bytes: u64) -> Result<(), String> {
     }
     Ok(())
 }
+/// `no-store`, because the WebView's own cache would outlive a sign-out. Repeat requests are
+/// served from the account-isolated disk cache instead.
 fn image_response(bytes: Vec<u8>) -> Response<Vec<u8>> {
     let content_type = if is_webp(&bytes) {
         "image/webp"
@@ -350,7 +380,8 @@ fn image_response(bytes: Vec<u8>) -> Response<Vec<u8>> {
     };
     Response::builder()
         .header(header::CONTENT_TYPE, content_type)
-        .header(header::CACHE_CONTROL, "public, max-age=31536000")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .body(bytes)
         .unwrap()
 }
@@ -436,6 +467,34 @@ mod tests {
             .to_string_lossy()
             .contains("asset"));
         fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn a_download_finishing_after_sign_out_does_not_recreate_the_cache() {
+        let root = temp_dir();
+        let dir = root.join("account");
+        let write = |signed_in: bool| {
+            write_cached_while(
+                || signed_in,
+                &dir,
+                ThumbnailKind::Asset,
+                "a",
+                VALID_WEBP,
+                false,
+            )
+            .unwrap()
+        };
+
+        write(false);
+        assert!(!dir.exists());
+        write(true);
+        assert!(dir.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn thumbnails_are_not_stored_by_the_webview() {
+        let response = image_response(VALID_WEBP.to_vec());
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "image/webp");
     }
     #[test]
     fn accepts_only_known_thumbnail_uri_targets() {

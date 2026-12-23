@@ -9,6 +9,8 @@ pub(crate) mod startup;
 pub(crate) mod state;
 pub(crate) mod thumbnail_protocol;
 pub(crate) mod tray;
+#[cfg(windows)]
+mod webview_cache;
 
 use autostart::{should_start_in_background, AUTOSTART_ARGUMENT};
 use tauri::Manager;
@@ -19,6 +21,10 @@ fn has_stored_credentials<T, E>(credentials: Result<Option<T>, E>) -> bool {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub(crate) fn run() {
+    let context: tauri::Context<tauri::Wry> = tauri::generate_context!();
+    #[cfg(windows)]
+    webview_cache::clear_legacy_cache(&context.config().identifier);
+
     asset_protocol::register(thumbnail_protocol::register(tauri::Builder::default()))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
@@ -157,7 +163,7 @@ pub(crate) fn run() {
             crate::commands::virtual_library::refresh_virtual_library,
         ])
         .on_window_event(tray::hide_on_close)
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building application")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Ready) {

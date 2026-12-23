@@ -370,11 +370,14 @@ impl ImmichClient {
             .header("x-api-key", &self.api_key)
     }
 
+    /// Accepts only a value that stays one literal path segment. `%` is rejected because URL
+    /// parsing treats `%2e` like `.` and collapses it, and a proxy may decode `%2f`.
     pub(crate) fn validate_path_segment(value: &str, name: &str) -> Result<(), String> {
         if value.trim().is_empty()
+            || value == "."
             || value.contains("..")
             || value.chars().any(|character| {
-                matches!(character, '/' | '\\' | '?' | '#')
+                matches!(character, '/' | '\\' | '?' | '#' | '%')
                     || character.is_control()
                     || character.is_whitespace()
             })
@@ -453,9 +456,10 @@ impl ImmichClient {
             "Server returned error",
         )
         .await?;
-        let user: CurrentUserResponse = response
-            .json()
+        let body = read_response_body_limited(response, MAX_SUCCESS_RESPONSE_BYTES)
             .await
+            .map_err(|error| format!("Failed to read current user: {error}"))?;
+        let user: CurrentUserResponse = serde_json::from_slice(&body)
             .map_err(|_| "Invalid current-user response".to_string())?;
         let display_name = user
             .name
@@ -490,25 +494,15 @@ impl ImmichClient {
             "Server returned error",
         )
         .await?;
-        if let Some(len) = response.content_length() {
-            if len as usize > MAX_PROFILE_IMAGE_BYTES {
-                return Err("Profile image exceeds maximum allowed size".to_string());
-            }
-        }
         let content_type = response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .filter(|ct| ct.starts_with("image/"))
             .map(|s| s.to_string());
-        let bytes = response
-            .bytes()
+        let bytes = read_response_body_limited(response, MAX_PROFILE_IMAGE_BYTES)
             .await
-            .map_err(|e| format!("Failed to read profile image: {}", e))?
-            .to_vec();
-        if bytes.len() > MAX_PROFILE_IMAGE_BYTES {
-            return Err("Profile image exceeds maximum allowed size".to_string());
-        }
+            .map_err(|error| format!("Failed to read profile image: {error}"))?;
         Ok((bytes, content_type))
     }
 
@@ -542,14 +536,9 @@ impl ImmichClient {
             "Failed to fetch person thumbnail",
         )
         .await?;
-        let bytes = response
-            .bytes()
+        read_response_body_limited(response, MAX_THUMBNAIL_BYTES)
             .await
-            .map_err(|error| format!("Failed to read person thumbnail: {error}"))?;
-        if bytes.len() > MAX_THUMBNAIL_BYTES {
-            return Err("Person thumbnail exceeds maximum allowed size".to_string());
-        }
-        Ok(bytes.to_vec())
+            .map_err(|error| format!("Failed to read person thumbnail: {error}"))
     }
 
     pub(crate) async fn get_asset_preview(&self, asset_id: &str) -> Result<AssetResponse, String> {
@@ -941,6 +930,69 @@ mod tests {
         assert_eq!(response.content_range.as_deref(), Some("bytes 10-19/100"));
         assert_eq!(response.accept_ranges.as_deref(), Some("bytes"));
         server.await.unwrap();
+    }
+
+    #[test]
+    fn path_segments_reject_dot_and_percent_encoded_sequences() {
+        for value in [".", "..", "%2e", "%2E%2e", "a%2fb", "a/b", "a b", ""] {
+            assert!(
+                ImmichClient::validate_path_segment(value, "asset ID").is_err(),
+                "{value:?}"
+            );
+        }
+        for value in ["3fa85f64-5717-4562-b3fc-2c963f66afa6", "photo_1", "a.b"] {
+            assert!(
+                ImmichClient::validate_path_segment(value, "asset ID").is_ok(),
+                "{value:?}"
+            );
+        }
+    }
+
+    /// Sends an endless chunked body, so only a limit applied while streaming ends the read.
+    async fn serve_endless_chunked_body() -> ImmichClient {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = read_http_request(&mut stream).await;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n")
+                .await
+                .unwrap();
+            let mut chunk = b"10000\r\n".to_vec();
+            chunk.extend_from_slice(&[b' '; 0x10000]);
+            chunk.extend_from_slice(b"\r\n");
+            while stream.write_all(&chunk).await.is_ok() {}
+        });
+        crate::immich::test_support::test_client(format!("http://{address}"), "test-key")
+    }
+
+    #[tokio::test]
+    async fn stops_reading_oversized_chunked_user_and_image_responses() {
+        let limit = std::time::Duration::from_secs(30);
+        let errors = [
+            tokio::time::timeout(limit, async {
+                let client = serve_endless_chunked_body().await;
+                client.current_user_info().await.unwrap_err()
+            })
+            .await
+            .unwrap(),
+            tokio::time::timeout(limit, async {
+                let client = serve_endless_chunked_body().await;
+                client.get_profile_image("user-1").await.unwrap_err()
+            })
+            .await
+            .unwrap(),
+            tokio::time::timeout(limit, async {
+                let client = serve_endless_chunked_body().await;
+                client.get_person_thumbnail("person-1").await.unwrap_err()
+            })
+            .await
+            .unwrap(),
+        ];
+        for error in errors {
+            assert!(error.contains("response body exceeds"), "{error}");
+        }
     }
 
     #[tokio::test]

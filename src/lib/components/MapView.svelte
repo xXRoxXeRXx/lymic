@@ -33,7 +33,6 @@
   let selectedAsset = $state<TimelineAsset | null>(null);
   const assetActions = createRemoteAssetActions({
     get getAssetDetails() { return desktop.getAssetDetails; },
-    get chooseDownloadDestination() { return desktop.chooseDownloadDestination; },
     get downloadAsset() { return desktop.downloadAsset; },
     get downloadArchive() { return desktop.downloadArchive; },
   });

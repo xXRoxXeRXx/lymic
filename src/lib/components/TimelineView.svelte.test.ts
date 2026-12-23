@@ -55,8 +55,7 @@ function fakeDesktop(overrides: FakeDesktopOverrides = {}): RemoteAssetDesktopAd
   return {
     getAssetDetails: vi.fn().mockResolvedValue(null),
     setAssetFavorite: vi.fn().mockResolvedValue(undefined),
-    chooseDownloadDestination: vi.fn().mockResolvedValue(null),
-    downloadAsset: vi.fn().mockResolvedValue(undefined),
+    downloadAsset: vi.fn().mockResolvedValue(true),
     downloadArchive: vi.fn().mockResolvedValue(undefined),
     addAssetsToAlbum: vi.fn(async (assetIds: string[]) => ({ succeeded: assetIds.length, failed: 0 })),
     openExternalUrl: vi.fn().mockResolvedValue(undefined),
@@ -201,15 +200,13 @@ describe("TimelineView scrubber", () => {
       fileSize: null,
       isFavorite: false,
     });
-    const chooseDownloadDestination = vi.fn().mockResolvedValue("C:/Downloads/IMG_0001.CR3");
-    const downloadAsset = vi.fn().mockResolvedValue(undefined);
-    render(TimelineView, { timeline, desktop: fakeDesktop({ getAssetDetails, chooseDownloadDestination, downloadAsset }) });
+    const downloadAsset = vi.fn().mockResolvedValue(true);
+    render(TimelineView, { timeline, desktop: fakeDesktop({ getAssetDetails, downloadAsset }) });
 
     await fireEvent.click(screen.getAllByRole("checkbox", { name: "Select asset" })[0]);
     await fireEvent.click(screen.getByRole("button", { name: "Download" }));
 
-    await waitFor(() => expect(downloadAsset).toHaveBeenCalledWith("photo-1", "C:/Downloads/IMG_0001.CR3"));
-    expect(chooseDownloadDestination).toHaveBeenCalledWith("IMG_0001.CR3");
+    await waitFor(() => expect(downloadAsset).toHaveBeenCalledWith("photo-1"));
     expect(screen.getByRole("status")).toHaveTextContent("Downloaded 1 assets");
     expect(screen.getByText("1 selected")).toBeInTheDocument();
   });
@@ -232,9 +229,8 @@ describe("TimelineView scrubber", () => {
       fileSize: null,
       isFavorite: false,
     });
-    const chooseDownloadDestination = vi.fn().mockResolvedValue("C:/Downloads/IMG_0001.CR3");
-    const downloadAsset = vi.fn().mockResolvedValue(undefined);
-    render(TimelineView, { timeline, desktop: fakeDesktop({ getAssetDetails, chooseDownloadDestination, downloadAsset }) });
+    const downloadAsset = vi.fn().mockResolvedValue(true);
+    render(TimelineView, { timeline, desktop: fakeDesktop({ getAssetDetails, downloadAsset }) });
 
     await fireEvent.click(screen.getByRole("button", { name: "Open photo" }));
     await screen.findByRole("button", { name: "Download original" });
@@ -242,7 +238,7 @@ describe("TimelineView scrubber", () => {
     await fireEvent.click(screen.getAllByRole("checkbox", { name: "Select asset" })[0]);
     await fireEvent.click(screen.getByRole("button", { name: "Download" }));
 
-    await waitFor(() => expect(downloadAsset).toHaveBeenCalledWith("photo-1", "C:/Downloads/IMG_0001.CR3"));
+    await waitFor(() => expect(downloadAsset).toHaveBeenCalledWith("photo-1"));
     expect(getAssetDetails).toHaveBeenCalledOnce();
   });
 
@@ -260,17 +256,16 @@ describe("TimelineView scrubber", () => {
     expect(screen.getByText("2 selected")).toBeInTheDocument();
   });
 
-  it("does not start a selected single-asset download when the save dialog is cancelled", async () => {
+  it("reports nothing for a selected single-asset download when the save dialog is cancelled", async () => {
     const getAssetDetails = vi.fn().mockResolvedValue({ originalFileName: "IMG_0001.CR3" });
-    const chooseDownloadDestination = vi.fn().mockResolvedValue(null);
-    const downloadAsset = vi.fn();
-    render(TimelineView, { timeline, desktop: fakeDesktop({ getAssetDetails, chooseDownloadDestination, downloadAsset }) });
+    const downloadAsset = vi.fn().mockResolvedValue(false);
+    render(TimelineView, { timeline, desktop: fakeDesktop({ getAssetDetails, downloadAsset }) });
 
     await fireEvent.click(screen.getAllByRole("checkbox", { name: "Select asset" })[0]);
     await fireEvent.click(screen.getByRole("button", { name: "Download" }));
 
-    await waitFor(() => expect(chooseDownloadDestination).toHaveBeenCalledWith("IMG_0001.CR3"));
-    expect(downloadAsset).not.toHaveBeenCalled();
+    await waitFor(() => expect(downloadAsset).toHaveBeenCalledWith("photo-1"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Download" })).toBeEnabled());
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
@@ -391,9 +386,8 @@ describe("TimelineView scrubber", () => {
     expect(thumbnail).toHaveFocus();
   });
 
-  it("saves an original through the chosen native-dialog path and confirms completion", async () => {
-    const chooseDownloadDestination = vi.fn().mockResolvedValue("C:/Downloads/IMG_0001.CR3");
-    const downloadAsset = vi.fn().mockResolvedValue(undefined);
+  it("saves an original through the native download and confirms completion", async () => {
+    const downloadAsset = vi.fn().mockResolvedValue(true);
     const getAssetDetails = vi.fn().mockResolvedValue({
       originalFileName: "IMG_0001.CR3",
       cameraMake: null,
@@ -411,14 +405,13 @@ describe("TimelineView scrubber", () => {
       fileSize: null,
       isFavorite: false,
     });
-    render(TimelineView, { timeline, desktop: fakeDesktop({ getAssetDetails, chooseDownloadDestination, downloadAsset }) });
+    render(TimelineView, { timeline, desktop: fakeDesktop({ getAssetDetails, downloadAsset }) });
 
     await fireEvent.click(screen.getByRole("button", { name: "Open photo" }));
     const downloadButton = await screen.findByRole("button", { name: "Download original" });
     await fireEvent.click(downloadButton);
 
-    expect(chooseDownloadDestination).toHaveBeenCalledWith("IMG_0001.CR3");
-    await waitFor(() => expect(downloadAsset).toHaveBeenCalledWith("photo-1", "C:/Downloads/IMG_0001.CR3"));
+    await waitFor(() => expect(downloadAsset).toHaveBeenCalledWith("photo-1"));
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Download saved"));
   });
 
@@ -477,8 +470,7 @@ describe("TimelineView scrubber", () => {
 
   it("shows download progress and reports a failed original download", async () => {
     let rejectDownload: ((reason?: unknown) => void) | undefined;
-    const chooseDownloadDestination = vi.fn().mockResolvedValue("C:/Downloads/IMG_0001.CR3");
-    const downloadAsset = vi.fn(() => new Promise<void>((_resolve, reject) => {
+    const downloadAsset = vi.fn(() => new Promise<boolean>((_resolve, reject) => {
       rejectDownload = reject;
     }));
     const getAssetDetails = vi.fn().mockResolvedValue({
@@ -498,7 +490,7 @@ describe("TimelineView scrubber", () => {
       fileSize: null,
       isFavorite: false,
     });
-    render(TimelineView, { timeline, desktop: fakeDesktop({ getAssetDetails, chooseDownloadDestination, downloadAsset }) });
+    render(TimelineView, { timeline, desktop: fakeDesktop({ getAssetDetails, downloadAsset }) });
 
     await fireEvent.click(screen.getByRole("button", { name: "Open photo" }));
     const downloadButton = await screen.findByRole("button", { name: "Download original" });
@@ -511,9 +503,8 @@ describe("TimelineView scrubber", () => {
   });
 
   it("keeps the lightbox open until an in-flight download can report completion", async () => {
-    let resolveDownload: (() => void) | undefined;
-    const chooseDownloadDestination = vi.fn().mockResolvedValue("C:/Downloads/IMG_0001.CR3");
-    const downloadAsset = vi.fn(() => new Promise<void>((resolve) => {
+    let resolveDownload: ((saved: boolean) => void) | undefined;
+    const downloadAsset = vi.fn(() => new Promise<boolean>((resolve) => {
       resolveDownload = resolve;
     }));
     const getAssetDetails = vi.fn().mockResolvedValue({
@@ -533,7 +524,7 @@ describe("TimelineView scrubber", () => {
       fileSize: null,
       isFavorite: false,
     });
-    render(TimelineView, { timeline, desktop: fakeDesktop({ getAssetDetails, chooseDownloadDestination, downloadAsset }) });
+    render(TimelineView, { timeline, desktop: fakeDesktop({ getAssetDetails, downloadAsset }) });
 
     await fireEvent.click(screen.getByRole("button", { name: "Open photo" }));
     await fireEvent.click(await screen.findByRole("button", { name: "Download original" }));
@@ -543,7 +534,7 @@ describe("TimelineView scrubber", () => {
     await fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.getByRole("dialog", { name: "Media lightbox" })).toBeInTheDocument();
 
-    resolveDownload?.();
+    resolveDownload?.(true);
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Download saved"));
   });
 
@@ -573,8 +564,7 @@ describe("TimelineView scrubber", () => {
   });
 
   it("reports a native save-dialog failure", async () => {
-    const chooseDownloadDestination = vi.fn().mockRejectedValue(new Error("Dialog unavailable"));
-    const downloadAsset = vi.fn();
+    const downloadAsset = vi.fn().mockRejectedValue(new Error("Dialog unavailable"));
     const getAssetDetails = vi.fn().mockResolvedValue({
       originalFileName: "IMG_0001.CR3",
       cameraMake: null,
@@ -592,13 +582,12 @@ describe("TimelineView scrubber", () => {
       fileSize: null,
       isFavorite: false,
     });
-    render(TimelineView, { timeline, desktop: fakeDesktop({ getAssetDetails, chooseDownloadDestination, downloadAsset }) });
+    render(TimelineView, { timeline, desktop: fakeDesktop({ getAssetDetails, downloadAsset }) });
 
     await fireEvent.click(screen.getByRole("button", { name: "Open photo" }));
     await fireEvent.click(await screen.findByRole("button", { name: "Download original" }));
 
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Could not download original"));
-    expect(downloadAsset).not.toHaveBeenCalled();
   });
 
   it("omits unavailable asset details from the lightbox footer", async () => {

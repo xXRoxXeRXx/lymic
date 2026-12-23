@@ -2,8 +2,8 @@ import type { AssetDetails, AssetVisibility, TimelineAsset } from "../contracts"
 
 export interface RemoteAssetActionsOptions {
   readonly getAssetDetails: (assetId: string) => Promise<AssetDetails | null>;
-  readonly chooseDownloadDestination: (originalFileName: string) => Promise<string | null>;
-  readonly downloadAsset: (assetId: string, destinationPath: string) => Promise<void>;
+  /** Asks for a destination natively and saves the original there; resolves to false when the user cancelled. */
+  readonly downloadAsset: (assetId: string) => Promise<boolean>;
   readonly downloadArchive: (assetIds: string[]) => Promise<void>;
 }
 
@@ -103,22 +103,13 @@ export function createRemoteAssetActions(options: RemoteAssetActionsOptions) {
   }
 
   /**
-   * Downloads one asset's original file to a chosen destination, or several assets as one archive.
-   * Rejects on failure. `isCurrent` lets the caller cancel: once it returns false the result is `stale` and no further step runs.
+   * Downloads one asset's original file, or several assets as one archive, to a destination the user chooses in the native dialog.
+   * Rejects on failure. Once `isCurrent` returns false the result is `stale`; a Download that already started is not aborted.
    */
   async function download(assetIds: string[], isCurrent: () => boolean = () => true): Promise<RemoteAssetDownloadOutcome> {
     if (assetIds.length === 1) {
-      const assetId = assetIds[0];
-      let loaded = await loadDetails(assetId);
-      // An invalidation during the request says nothing about this Download, so ask again.
-      while (loaded.stale && isCurrent()) loaded = await loadDetails(assetId);
-      const { details } = loaded;
-      if (!isCurrent()) return "stale";
-      if (!details?.originalFileName) throw new Error("Original file name is unavailable");
-      const destinationPath = await options.chooseDownloadDestination(details.originalFileName);
-      if (!destinationPath) return "cancelled";
-      if (!isCurrent()) return "stale";
-      await options.downloadAsset(assetId, destinationPath);
+      const saved = await options.downloadAsset(assetIds[0]);
+      if (!saved) return "cancelled";
     } else {
       await options.downloadArchive(assetIds);
     }

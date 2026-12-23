@@ -115,6 +115,8 @@
           <KeyRound class="absolute left-3 w-4 h-4 text-slate-400 dark:text-zinc-500 pointer-events-none" />
           <input
             id="api-key"
+            autocomplete="off"
+            spellcheck="false"
             type={showApiKey ? "text" : "password"}
             placeholder={$t('api_key_placeholder')}
             class="glass-input !pl-9.5 !pr-10 text-sm"
@@ -167,13 +169,15 @@
 
             <div class="space-y-1.5">
               <label for="cloudflare-client-id" class="text-[11px] font-semibold text-slate-500 dark:text-zinc-400 uppercase tracking-wider">{$t('cloudflare_client_id')}</label>
-              <input id="cloudflare-client-id" type="password" placeholder={$t('cloudflare_client_id_placeholder')} class="glass-input !py-2 text-xs" bind:value={cloudflareClientId} />
+              <input id="cloudflare-client-id" type="password" autocomplete="off" spellcheck="false" placeholder={$t('cloudflare_client_id_placeholder')} class="glass-input !py-2 text-xs" bind:value={cloudflareClientId} />
             </div>
             <div class="space-y-1.5">
               <label for="cloudflare-client-secret" class="text-[11px] font-semibold text-slate-500 dark:text-zinc-400 uppercase tracking-wider">{$t('cloudflare_client_secret')}</label>
               <div class="relative flex items-center">
                 <input
                   id="cloudflare-client-secret"
+                  autocomplete="off"
+                  spellcheck="false"
                   type={showCloudflareSecret ? "text" : "password"}
                   placeholder={$t('cloudflare_client_secret_placeholder')}
                   class="glass-input !py-2 !pr-9 text-xs"

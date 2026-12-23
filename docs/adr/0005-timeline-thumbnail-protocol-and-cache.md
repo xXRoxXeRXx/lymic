@@ -14,7 +14,7 @@ Displaying a photo timeline with ~300,000 assets requires efficient thumbnail re
 
 ## Consequences
 - Credentials remain strictly within Rust and the native keyring; the webview never touches auth secrets.
-- Images benefit from standard browser lazy loading, decode pipelining, and HTTP caching semantics without IPC base64 overhead.
+- Images benefit from standard browser lazy loading, and decode pipelining without IPC base64 overhead. Thumbnail, preview and video responses are `no-store`: the account-isolated Rust disk cache is the only persistent cache, so no media outlives a sign-out in the webview's HTTP cache. On Windows the HTTP cache left by earlier versions is cleared once at startup.
 - Cached thumbnails load instantly on subsequent viewings, significantly reducing server bandwidth and network latency.
 - HTML5 video playback supports native seeking without downloading entire video files upfront.
 

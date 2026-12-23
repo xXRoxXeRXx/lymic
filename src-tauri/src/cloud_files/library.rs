@@ -126,6 +126,7 @@ impl StoredCredentialsImmich {
     /// The session for the stored credentials. No credentials, or credentials that cannot be read,
     /// mean the user has to sign in again.
     pub(super) fn session() -> Result<ImmichSession, RemoteFailure> {
+        let generation = ImmichSession::sign_in_generation();
         let credentials = crate::auth::get_credentials()
             .map_err(|_| {
                 RemoteFailure::new(
@@ -134,7 +135,8 @@ impl StoredCredentialsImmich {
                 )
             })?
             .ok_or_else(|| RemoteFailure::new(RemoteFailureKind::Unauthorized, "not signed in"))?;
-        ImmichSession::from_credentials(credentials).map_err(RemoteFailure::unavailable)
+        ImmichSession::from_credentials_read_at(credentials, generation)
+            .map_err(RemoteFailure::unavailable)
     }
 }
 

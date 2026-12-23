@@ -85,11 +85,32 @@ fn bounded_video_range(range: Option<&str>) -> String {
     }
 }
 
+/// The upstream media type when it is an image or a video, otherwise `application/octet-stream`.
+/// XML-based types (SVG) can carry script, so they are never passed on.
+fn safe_media_type(content_type: Option<&str>) -> String {
+    let essence = content_type
+        .and_then(|value| value.split(';').next())
+        .map(|value| value.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    match essence.split_once('/') {
+        Some(("image" | "video", subtype)) if !subtype.is_empty() && !subtype.contains("xml") => {
+            essence
+        }
+        _ => "application/octet-stream".to_string(),
+    }
+}
+
+/// `no-store` for the same reason as thumbnails: the WebView's cache would outlive a sign-out.
 fn asset_response(asset: AssetResponse) -> Response<Vec<u8>> {
     let mut builder = Response::builder()
-        .status(StatusCode::from_u16(asset.status).unwrap_or(StatusCode::BAD_GATEWAY));
+        .status(StatusCode::from_u16(asset.status).unwrap_or(StatusCode::BAD_GATEWAY))
+        .header(
+            header::CONTENT_TYPE,
+            safe_media_type(asset.content_type.as_deref()),
+        )
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CACHE_CONTROL, "no-store");
     for (name, value) in [
-        (header::CONTENT_TYPE, asset.content_type),
         (header::CONTENT_RANGE, asset.content_range),
         (header::CONTENT_LENGTH, asset.content_length),
         (header::ACCEPT_RANGES, asset.accept_ranges),
@@ -105,6 +126,7 @@ fn error_response(status: StatusCode, message: &str) -> Response<Vec<u8>> {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .body(message.as_bytes().to_vec())
         .unwrap()
 }
@@ -126,6 +148,28 @@ mod tests {
         assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
         assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes 10-19/100");
         assert_eq!(response.headers()[header::ACCEPT_RANGES], "bytes");
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "video/mp4");
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(
+            response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+            "nosniff"
+        );
+    }
+
+    #[test]
+    fn passes_on_only_image_and_video_types_that_cannot_carry_script() {
+        for (upstream, expected) in [
+            (Some("image/jpeg"), "image/jpeg"),
+            (Some("Image/WebP; q=1"), "image/webp"),
+            (Some("video/quicktime"), "video/quicktime"),
+            (Some("video/x-matroska"), "video/x-matroska"),
+            (Some("image/svg+xml"), "application/octet-stream"),
+            (Some("text/html"), "application/octet-stream"),
+            (Some("image/"), "application/octet-stream"),
+            (None, "application/octet-stream"),
+        ] {
+            assert_eq!(safe_media_type(upstream), expected, "{upstream:?}");
+        }
     }
 
     #[test]
